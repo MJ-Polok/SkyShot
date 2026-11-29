@@ -9,6 +9,7 @@ import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { COLORS, drawNote, FONT_PX, isTiny, moved, noteAt, noteBox, type Note, type NoteKind, type Point, type Rect } from "./annotate";
 import { findActions, findSensitive, type Action, type Word } from "./detect";
 import { recognize, resized, snapAngle, type Shape } from "./ink";
+import { contrast, format, FORMATS, grade, type Format, type RGB } from "./color";
 
 type Mode = "capture" | "text";
 type RedactTool = "blur" | "pixelate" | "box";
@@ -54,6 +55,7 @@ const smartStatus = $("smart-status");
 const smartApply = $<HTMLButtonElement>("smart-apply");
 const noteInput = $<HTMLTextAreaElement>("note-input");
 const loupe = $("loupe");
+const strip = $("swatches");
 const loupeCanvas = $<HTMLCanvasElement>("loupe-canvas");
 const lctx = loupeCanvas.getContext("2d")!;
 const tmp = document.createElement("canvas");
@@ -96,7 +98,18 @@ let history: { ops: Op[]; notes: Note[] }[] = [];
 let windows: Rect[] = [];
 let hoverWin: Rect | null = null;
 let lastPoint: Point | null = null;
-let hex = "";
+let pixel: RGB = [0, 0, 0]; // under the loupe, from the original screenshot
+// Colour picker (I): click copies a colour and keeps it in the strip; the overlay stays open.
+let picking = false;
+let swatches: RGB[] = [];
+let fmt: Format = (() => {
+  try {
+    const f = localStorage.getItem("pickerFormat") as Format;
+    return FORMATS.includes(f) ? f : "hex";
+  } catch {
+    return "hex";
+  }
+})();
 
 /** Physical pixels per CSS pixel. */
 const scale = () => (W ? W / window.innerWidth : window.devicePixelRatio);
@@ -380,10 +393,12 @@ function updateChrome() {
   setHint(
     smart
       ? `Click a box to keep it visible${SEP}Click any word to hide it${SEP}<kbd>Enter</kbd> redact${SEP}<kbd>Esc</kbd> back`
+      : picking
+      ? `Click to copy a colour${SEP}<kbd>Tab</kbd> ${fmt.toUpperCase()}${SEP}Pick text, then its background, for contrast${SEP}<kbd>Esc</kbd> done`
       : live
       ? `Drag over the image to select text${SEP}<kbd>Ctrl+C</kbd> copy${SEP}<kbd>Esc</kbd> close`
       : !sel
-      ? `${mode === "text" ? "Drag over text to copy it" : "Drag to select an area"}${SEP}Click a window to grab it${SEP}<kbd>Z</kbd> ${loupeOn ? "hide zoom" : "zoom"}${loupeOn ? `${SEP}<kbd>C</kbd> copy colour` : ""}${SEP}<kbd>Esc</kbd> cancel`
+      ? `${mode === "text" ? "Drag over text to copy it" : "Drag to select an area"}${SEP}Click a window to grab it${SEP}<kbd>Z</kbd> ${loupeOn ? "hide zoom" : "zoom"}${SEP}<kbd>I</kbd> pick colours${SEP}<kbd>Esc</kbd> cancel`
       : editing
       ? `Type your text${SEP}<kbd>Enter</kbd> done${SEP}<kbd>Shift+Enter</kbd> new line${SEP}<kbd>Esc</kbd> discard`
       : pickedRect() && tool === "select"
@@ -402,6 +417,8 @@ function updateChrome() {
     sizeLabel.style.left = `${sel.x / s}px`;
     sizeLabel.style.top = `${top < 4 ? sel.y / s + 4 : top}px`;
   }
+
+  toolbar.querySelector('[data-action="picker"]')?.setAttribute("aria-pressed", String(picking));
 
   smartbar.hidden = !smart;
   if (smart && sel) {
@@ -446,6 +463,7 @@ function updateChrome() {
     if (colorOpen) place(colorPop, '[data-action="color"]', 96);
   }
   if (!panel.hidden && sel) placePanel();
+  renderSwatches(); // after the toolbar is placed: it moves out of the toolbar's way
 }
 
 const SEP = '<span class="sep">·</span>';
@@ -609,6 +627,9 @@ function reset() {
   closeText();
   toolbar.hidden = smartbar.hidden = sizeLabel.hidden = noteInput.hidden = loupe.hidden = true;
   loupeOn = false;
+  picking = false;
+  swatches = [];
+  strip.hidden = true;
   setHint(null);
   hideTip();
   // Shrink canvases so a hidden overlay doesn't hold a full screenshot in memory.
@@ -847,6 +868,7 @@ async function startSmart() {
   const r = sel;
   const s: Smart = { words: [], picks: [], loading: true };
   smart = s;
+  picking = false;
   pickedOp = null;
   closeText();
   updateChrome();
@@ -1044,7 +1066,8 @@ let loupeOn = false; // per capture; Z toggles
 function updateLoupe(p: Point | null) {
   lastPoint = p;
   // Off unless asked for (Z): an always-on magnifier got in the way.
-  const show = loupeOn && !!p && !!original && !smart && (!sel || drag?.kind === "new" || drag?.kind === "resize");
+  const show =
+    !!p && !!original && !smart && (picking || (loupeOn && (!sel || drag?.kind === "new" || drag?.kind === "resize")));
   loupe.hidden = !show;
   if (!show || !p || !original) return;
   const s = scale();
@@ -1068,8 +1091,8 @@ function updateLoupe(p: Point | null) {
   const y = Math.min(H - 1, p.y);
   const i = (y * W + x) * 4;
   const d = original.data;
-  hex = "#" + [d[i], d[i + 1], d[i + 2]].map((v) => v.toString(16).padStart(2, "0")).join("").toUpperCase();
-  $("loupe-hex").textContent = hex;
+  pixel = [d[i], d[i + 1], d[i + 2]];
+  $("loupe-hex").textContent = format(pixel, fmt);
   $("loupe-pos").textContent = `${x}, ${y}`;
 
   // Bottom-right of the cursor; flip to the other side near screen edges.
@@ -1081,10 +1104,9 @@ function updateLoupe(p: Point | null) {
   loupe.style.top = `${cy + 20 + bh > window.innerHeight ? cy - 20 - bh : cy + 20}px`;
 }
 
-async function copyHex() {
-  const shown = hex;
+async function copyColor(c: RGB = pixel) {
   try {
-    await invoke("copy_text", { text: shown });
+    await invoke("copy_text", { text: format(c, fmt) });
     $("loupe-hex").textContent = "Copied ✓";
     setTimeout(() => lastPoint && updateLoupe(lastPoint), 800);
   } catch (e) {
@@ -1092,10 +1114,75 @@ async function copyHex() {
   }
 }
 
+function setPicking(on: boolean) {
+  picking = on;
+  if (on) {
+    closeText(); // the Live Text layer would catch the clicks
+    if (colorOpen) toggleColors(false);
+  }
+  updateLoupe(lastPoint);
+  updateChrome();
+  renderUI();
+}
+
+function pickAt(p: Point) {
+  updateLoupe(p);
+  const c = pixel;
+  // A repeat click on the same colour doesn't fill the strip; it holds the last 8.
+  if (swatches[swatches.length - 1]?.join() !== c.join()) swatches = [...swatches, c].slice(-8);
+  copyColor(c);
+  renderSwatches();
+}
+
+function cycleFormat() {
+  fmt = FORMATS[(FORMATS.indexOf(fmt) + 1) % FORMATS.length];
+  try {
+    localStorage.setItem("pickerFormat", fmt);
+  } catch {
+    /* remembering is a nicety */
+  }
+  updateLoupe(lastPoint);
+  updateChrome();
+}
+
+function renderSwatches() {
+  strip.hidden = !picking && swatches.length === 0;
+  if (strip.hidden) return;
+  strip.querySelector(".sw-list")!.replaceChildren(
+    ...swatches.map((c, i) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.style.background = format(c, "hex");
+      b.title = `${format(c, fmt)} (click to copy)`;
+      b.dataset.i = String(i);
+      return b;
+    }),
+  );
+  strip.querySelector(".sw-fmt")!.textContent = fmt.toUpperCase();
+  const out = strip.querySelector<HTMLElement>(".sw-contrast")!;
+  const [a, b] = swatches.slice(-2);
+  const ratio = b ? contrast(a, b) : 0;
+  out.textContent = b ? `Contrast ${ratio.toFixed(2)}:1 · ${grade(ratio)}` : swatches.length ? "Pick one more to compare" : "Click to pick";
+  out.classList.toggle("fail", !!b && ratio < 3);
+  // Bottom centre, unless the toolbar sits there (selection near the bottom): then the top.
+  strip.classList.remove("top");
+  const sr = strip.getBoundingClientRect();
+  const tr = toolbar.getBoundingClientRect();
+  const overlaps = !toolbar.hidden && sr.left < tr.right && tr.left < sr.right && sr.top < tr.bottom && tr.top < sr.bottom;
+  strip.classList.toggle("top", overlaps);
+}
+strip.addEventListener("mousedown", (e) => e.stopPropagation());
+strip.addEventListener("click", (e) => {
+  const t = e.target as HTMLElement;
+  if (t.classList.contains("sw-fmt")) return cycleFormat();
+  if (t.dataset.i) copyColor(swatches[Number(t.dataset.i)]);
+});
+
 // ---------------------------------------------------------------- input
 
 function setTool(t: Tool) {
   tool = t;
+  picking = false;
   picked = -1;
   pickedOp = null;
   if (t !== "select") closeText(); // the Live Text layer would catch the drag
@@ -1114,6 +1201,7 @@ ui.addEventListener("mousedown", (e) => {
     return;
   }
   if (editing) return void commitNoteInput(); // a click away finishes the text
+  if (picking) return pickAt(p);
   const editable = mode === "capture" && sel;
   if (editable && tool === "pen" && inside(p, sel!)) return; // the pen uses pointer events (below)
   const hit = editable && tool === "select" ? noteAt(vctx, notes, p, scale()) : -1;
@@ -1188,7 +1276,9 @@ window.addEventListener("mousemove", (e) => {
   }
   if (!drag) {
     let cursor = "crosshair";
-    if (smart) {
+    if (picking) {
+      // crosshair: the loupe shows exactly which pixel a click takes
+    } else if (smart) {
       cursor = overWord(p) ? "pointer" : "default";
     } else if (mode === "capture" && sel && tool === "select") {
       const pr = pickedRect();
@@ -1416,6 +1506,15 @@ window.addEventListener("keydown", (e) => {
     return void e.preventDefault();
   }
   if (e.key === "Escape" && colorOpen) return void toggleColors(false);
+  if (e.key === "Escape" && picking) return void setPicking(false);
+  if (picking && e.key === "Tab") {
+    cycleFormat();
+    return void e.preventDefault();
+  }
+  if (e.key.toLowerCase() === "i" && !e.ctrlKey && !e.altKey && !e.metaKey && mode === "capture") {
+    setPicking(!picking);
+    return void e.preventDefault();
+  }
   if (e.key === "Escape") return void close();
   if (e.key.toLowerCase() === "z" && !e.ctrlKey && !e.altKey && !e.metaKey && (!sel || drag)) {
     loupeOn = !loupeOn;
@@ -1424,7 +1523,7 @@ window.addEventListener("keydown", (e) => {
     return void e.preventDefault();
   }
   if (!loupe.hidden && e.key.toLowerCase() === "c" && !e.ctrlKey && !e.altKey && !e.metaKey) {
-    copyHex();
+    copyColor();
     return void e.preventDefault();
   }
   if (mode !== "capture" || !sel || sel.w < MIN_SIZE) return;
@@ -1463,6 +1562,7 @@ toolbar.addEventListener("click", (e) => {
     case "ocr": return void extractText();
     case "smart": return void startSmart();
     case "color": return toggleColors();
+    case "picker": return setPicking(!picking);
     case "pinning": return void togglePinning();
     case "scroll": return void scrollCapture();
     case "copy":

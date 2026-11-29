@@ -18,6 +18,12 @@
       <canvas id="loupe-canvas"></canvas>
       <div id="loupe-info"><span id="loupe-hex"></span><span id="loupe-pos"></span></div>
     </div>
+    <!-- Colour picker (I): picked colours, the copy format and the contrast of the last two. -->
+    <div id="swatches" hidden>
+      <div class="sw-list"></div>
+      <button class="sw-fmt" type="button" title="Copy format (Tab)"></button>
+      <span class="sw-contrast"></span>
+    </div>
     <div id="size" hidden></div>
 
     <!-- data-name / data-key / data-desc feed the hover tooltip (see overlay.ts). -->
@@ -48,6 +54,9 @@
         </button>
         <button data-action="color" data-name="Colour" data-key="C" data-desc="Pick a colour for new marks, or for the selected one. C steps through the palette.">
           <span class="swatch"></span>
+        </button>
+        <button data-action="picker" aria-pressed="false" data-name="Colour picker" data-key="I" data-desc="Click anywhere to copy that colour (Tab switches HEX, RGB, HSL, OKLCH). Each pick lands in a strip; pick text and its background to see their contrast. Works before selecting too.">
+          <svg viewBox="0 0 24 24"><path d="M17.5 3.5a2.1 2.1 0 0 1 3 3L18 9l1 1-1.5 1.5-5-5L14 5l1 1z" /><path d="M12.5 8.5L5 16v3h3l7.5-7.5" /></svg>
         </button>
         <div class="color-pop" role="dialog" aria-label="Colours" hidden>
           <div class="color-grid"></div>

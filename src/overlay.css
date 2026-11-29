@@ -150,6 +150,67 @@ body.leaving > *:not(#view) {
   color: var(--bar-muted);
 }
 
+/* RGB/HSL/OKLCH are longer than the loupe is wide: the position drops to its own line. */
+#loupe-info {
+  flex-wrap: wrap;
+  column-gap: 6px;
+}
+
+#swatches {
+  position: fixed;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: 999px;
+  background: var(--bar-raised);
+  color: var(--bar-fg);
+  box-shadow: var(--shadow);
+  font: 12px/1.3 "Segoe UI Variable Text", "Segoe UI", sans-serif;
+  white-space: nowrap;
+}
+
+#swatches.top {
+  bottom: auto;
+  top: 68px;
+}
+
+#swatches .sw-list {
+  display: flex;
+  gap: 4px;
+}
+
+#swatches .sw-list button {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid rgb(255 255 255 / 0.35);
+  box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.25);
+  cursor: pointer;
+}
+
+#swatches .sw-fmt {
+  padding: 3px 8px;
+  border: 0;
+  border-radius: var(--md-sys-shape-corner-extra-small);
+  background: var(--md-surface-highest);
+  color: var(--bar-fg);
+  font: 600 11px/1 "Cascadia Mono", Consolas, monospace;
+  cursor: pointer;
+}
+
+#swatches .sw-contrast {
+  font-variant-numeric: tabular-nums;
+}
+
+#swatches .sw-contrast.fail {
+  color: #fca5a5;
+}
+
 /* ---------------------------------------------------------------- toolbar */
 
 #toolbar,
