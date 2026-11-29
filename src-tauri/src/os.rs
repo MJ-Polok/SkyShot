@@ -17,7 +17,7 @@ fn spawn(cmd: &mut Command) -> Result<(), String> {
     return cmd.spawn().map(|_| ()).map_err(|e| e.to_string()); // explorer exits 1 even on success
     #[cfg(not(windows))]
     {
-        let mut child = cmd.stderr(std::process::Stdio::piped()).spawn().map_err(|e| e.to_string())?;
+        let child = cmd.stderr(std::process::Stdio::piped()).spawn().map_err(|e| e.to_string())?;
         // The opener can fail after starting (it did, silently, from the AppImage); keep why.
         std::thread::spawn(move || {
             if let Ok(out) = child.wait_with_output()
