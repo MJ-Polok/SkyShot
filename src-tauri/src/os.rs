@@ -4,7 +4,53 @@
 use std::{path::Path, process::Command};
 
 fn spawn(cmd: &mut Command) -> Result<(), String> {
-    cmd.spawn().map(|_| ()).map_err(|e| e.to_string())
+    #[cfg(target_os = "linux")]
+    if let Some(appdir) = std::env::var_os("APPDIR") {
+        for (key, value) in appimage_env_fixes(&appdir.to_string_lossy(), std::env::vars()) {
+            match value {
+                Some(v) => cmd.env(key, v),
+                None => cmd.env_remove(key),
+            };
+        }
+    }
+    #[cfg(windows)]
+    return cmd.spawn().map(|_| ()).map_err(|e| e.to_string()); // explorer exits 1 even on success
+    #[cfg(not(windows))]
+    {
+        let mut child = cmd.stderr(std::process::Stdio::piped()).spawn().map_err(|e| e.to_string())?;
+        // The opener can fail after starting (it did, silently, from the AppImage); keep why.
+        std::thread::spawn(move || {
+            if let Ok(out) = child.wait_with_output()
+                && !out.status.success()
+            {
+                crate::log!("[os] opener failed ({}): {}", out.status, String::from_utf8_lossy(&out.stderr).trim());
+            }
+        });
+        Ok(())
+    }
+}
+
+/// The AppImage points library and plugin paths at its own Ubuntu 22.04 copies. A child
+/// (xdg-open -> kde-open -> Dolphin on a newer distro) then loads those old libraries and
+/// fails, so "Show logs" did nothing on CachyOS/KDE. Returns the env changes that give the
+/// child the system's paths back: lists keep their system entries, other vars pointing inside
+/// APPDIR are removed (None), and GTK_THEME (forced by the AppImage's GTK hook) goes too.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn appimage_env_fixes(appdir: &str, vars: impl Iterator<Item = (String, String)>) -> Vec<(String, Option<String>)> {
+    let mut out = Vec::new();
+    for (key, value) in vars {
+        if key == "GTK_THEME" {
+            out.push((key, None));
+            continue;
+        }
+        if !value.contains(appdir) {
+            continue;
+        }
+        let kept: Vec<&str> = value.split(':').filter(|p| !p.is_empty() && !p.starts_with(appdir)).collect();
+        let is_list = key.ends_with("PATH") || key == "XDG_DATA_DIRS" || key == "XDG_CONFIG_DIRS";
+        out.push((key, (is_list && !kept.is_empty()).then(|| kept.join(":"))));
+    }
+    out
 }
 
 /// A folder in the file manager, or a web link in the default browser.
@@ -48,5 +94,33 @@ pub fn reveal(file: &Path) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     {
         open(&file.parent().unwrap_or(file).to_string_lossy())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn appimage_paths_are_stripped_from_children() {
+        let d = "/tmp/.mount_SkyShabc";
+        let vars = [
+            ("PATH", format!("{d}/usr/bin/:{d}/usr/sbin/:/usr/local/bin:/usr/bin")),
+            ("LD_LIBRARY_PATH", format!("{d}/usr/lib/:{d}/usr/lib/x86_64-linux-gnu/:")),
+            ("GDK_PIXBUF_MODULE_FILE", format!("{d}/usr/lib/loaders.cache")),
+            ("XDG_DATA_DIRS", format!("{d}/usr/share:/usr/share:/usr/local/share")),
+            ("GTK_THEME", "Adwaita:dark".into()),
+            ("HOME", "/home/me".into()),
+        ];
+        let mut fixes = appimage_env_fixes(d, vars.into_iter().map(|(k, v)| (k.to_string(), v)));
+        fixes.sort();
+        let want: Vec<(String, Option<String>)> = vec![
+            ("GDK_PIXBUF_MODULE_FILE".into(), None),
+            ("GTK_THEME".into(), None),
+            ("LD_LIBRARY_PATH".into(), None),
+            ("PATH".into(), Some("/usr/local/bin:/usr/bin".into())),
+            ("XDG_DATA_DIRS".into(), Some("/usr/share:/usr/local/share".into())),
+        ];
+        assert_eq!(fixes, want);
     }
 }

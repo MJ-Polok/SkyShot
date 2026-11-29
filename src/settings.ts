@@ -9,6 +9,7 @@ type SettingsView = {
   hotkeyText: string;
   captureActive: boolean;
   textActive: boolean;
+  wayland: boolean;
   saveDir: string;
   saveDirIsDefault: boolean;
   autostart: boolean;
@@ -54,8 +55,8 @@ function render(v: SettingsView) {
     keycaps(b, pretty(action === "capture" ? v.hotkeyCapture : v.hotkeyText));
     b.classList.remove("recording");
   });
-  setStatus($("capture-status"), v.captureActive);
-  setStatus($("text-status"), v.textActive);
+  setStatus($("capture-status"), v.captureActive, v.wayland && "skyshot --capture");
+  setStatus($("text-status"), v.textActive, v.wayland && "skyshot --text");
   $("save-dir").textContent = v.saveDir;
   $("save-dir").title = v.saveDir;
   $("reset-dir").hidden = v.saveDirIsDefault;
@@ -75,9 +76,14 @@ function render(v: SettingsView) {
   $("ai-remove").hidden = !v.aiKeyHint;
 }
 
-function setStatus(el: HTMLElement, active: boolean) {
+/** `waylandCmd`: on Wayland the desktop owns hotkeys, so point at its own shortcut settings. */
+function setStatus(el: HTMLElement, active: boolean, waylandCmd: string | false = false) {
   el.className = `status ${active ? "ok" : "bad"}`;
-  el.textContent = active ? "Active" : "Not active — another app is using this shortcut";
+  el.textContent = active
+    ? "Active"
+    : waylandCmd
+      ? `Not active — confirm it in your desktop's prompt, or add a shortcut in System Settings that runs: ${waylandCmd}`
+      : "Not active — another app is using this shortcut";
 }
 
 function showError(msg: string) {
@@ -284,6 +290,8 @@ navButtons.forEach((b) => b.addEventListener("click", () => showPage(b.dataset.p
 showPage("shortcuts");
 
 refresh();
+// Wayland binds hotkeys in the background (the desktop may ask first); show the result.
+listen("hotkeys:changed", refresh);
 
 // ---------------------------------------------------------------- updates
 getVersion().then((v) => ($("version").textContent = `Version ${v}`));

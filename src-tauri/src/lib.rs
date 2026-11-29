@@ -6,6 +6,8 @@ mod hotkeys;
 mod ocr;
 mod os;
 mod output;
+#[cfg(target_os = "linux")]
+mod portal_keys;
 mod screens;
 mod scroll;
 mod settings;
@@ -383,6 +385,8 @@ struct SettingsView {
     hotkey_text: String,
     capture_active: bool,
     text_active: bool,
+    /// Hotkeys go through the desktop's GlobalShortcuts portal (Settings explains that).
+    wayland: bool,
     save_dir: String,
     save_dir_is_default: bool,
     autostart: bool,
@@ -395,8 +399,9 @@ struct SettingsView {
 fn settings_view(app: &AppHandle) -> SettingsView {
     let s = app.state::<AppState>().settings.lock().unwrap().clone();
     SettingsView {
-        capture_active: hotkeys::is_active(app, &s.hotkey_capture),
-        text_active: hotkeys::is_active(app, &s.hotkey_text),
+        capture_active: hotkeys::is_active(app, "capture", &s.hotkey_capture),
+        text_active: hotkeys::is_active(app, "text", &s.hotkey_text),
+        wayland: hotkeys::wayland(),
         save_dir: settings::save_dir(app, &s).display().to_string(),
         save_dir_is_default: s.save_dir.is_empty(),
         autostart: app.autolaunch().is_enabled().unwrap_or(false),

@@ -39,6 +39,13 @@ pub fn on_shortcut(app: &AppHandle, shortcut: &Shortcut, event: ShortcutEvent) {
 /// (Re)register both hotkeys from settings. Failures (key taken by another app) are
 /// left unregistered; the settings window shows them as inactive.
 pub fn register_all(app: &AppHandle) {
+    #[cfg(target_os = "linux")]
+    if wayland() {
+        // No X11 grab here: through XWayland it only fires while an X11 window has focus.
+        let s = app.state::<AppState>().settings.lock().unwrap().clone();
+        crate::portal_keys::bind(app, &s.hotkey_capture, &s.hotkey_text);
+        return;
+    }
     let gs = app.global_shortcut();
     let _ = gs.unregister_all();
     let state = app.state::<AppState>();
@@ -55,7 +62,12 @@ pub fn register_all(app: &AppHandle) {
     tray::refresh_labels(app);
 }
 
-pub fn is_active(app: &AppHandle, accel: &str) -> bool {
+pub fn is_active(app: &AppHandle, action: &str, accel: &str) -> bool {
+    #[cfg(target_os = "linux")]
+    if wayland() {
+        return crate::portal_keys::bound(action).is_some_and(|t| !t.is_empty());
+    }
+    let _ = action;
     parse(accel)
         .map(|sc| app.global_shortcut().is_registered(sc))
         .unwrap_or(false)
@@ -75,13 +87,16 @@ pub fn set(app: &AppHandle, action: &str, accel: &str) -> Result<(), String> {
         return Err("That shortcut is already used for the other action.".into());
     }
 
-    let gs = app.global_shortcut();
-    let _ = gs.unregister_all();
-    if gs.register(new).is_err() {
-        register_all(app);
-        return Err("That shortcut is already used by another app. Pick another one.".into());
+    // Test-register (X11/Windows/macOS). On Wayland the desktop decides when binding.
+    if !wayland() {
+        let gs = app.global_shortcut();
+        let _ = gs.unregister_all();
+        if gs.register(new).is_err() {
+            register_all(app);
+            return Err("That shortcut is already used by another app. Pick another one.".into());
+        }
+        let _ = gs.unregister(new);
     }
-    let _ = gs.unregister(new);
 
     match action {
         "capture" => settings.hotkey_capture = accel.to_string(),
@@ -91,6 +106,37 @@ pub fn set(app: &AppHandle, action: &str, accel: &str) -> Result<(), String> {
     *state.settings.lock().unwrap() = settings;
     register_all(app);
     Ok(())
+}
+
+pub fn wayland() -> bool {
+    #[cfg(target_os = "linux")]
+    let w = crate::screens::wayland();
+    #[cfg(not(target_os = "linux"))]
+    let w = false;
+    w
+}
+
+/// Our accelerator as an XDG shortcut trigger for the GlobalShortcuts portal:
+/// "Ctrl+Shift+PrintScreen" -> "CTRL+SHIFT+Print", "Alt+KeyS" -> "ALT+s".
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn xdg_trigger(accel: &str) -> Option<String> {
+    let parts: Vec<String> = accel
+        .split('+')
+        .map(|p| match p {
+            "Ctrl" | "Control" | "CommandOrControl" | "CmdOrCtrl" => Some("CTRL".into()),
+            "Alt" | "Option" => Some("ALT".into()),
+            "Shift" => Some("SHIFT".into()),
+            "Super" | "Meta" | "Win" | "Cmd" | "Command" => Some("LOGO".into()),
+            "PrintScreen" => Some("Print".into()),
+            "Space" => Some("space".into()),
+            p if p.starts_with("Key") && p.len() == 4 => Some(p[3..].to_lowercase()),
+            p if p.starts_with("Digit") && p.len() == 6 => Some(p[5..].into()),
+            p if p.starts_with('F') && p[1..].parse::<u8>().is_ok() => Some(p.into()),
+            p if p.len() == 1 => Some(p.to_lowercase()),
+            _ => None,
+        })
+        .collect::<Option<_>>()?;
+    Some(parts.join("+"))
 }
 
 /// Human-friendly label, e.g. "Ctrl+PrintScreen" -> "Ctrl+PrtSc", "Alt+KeyS" -> "Alt+S".
@@ -106,4 +152,18 @@ pub fn pretty(accel: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join("+")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn xdg_triggers() {
+        assert_eq!(xdg_trigger("Ctrl+Shift+PrintScreen").as_deref(), Some("CTRL+SHIFT+Print"));
+        assert_eq!(xdg_trigger("Alt+KeyS").as_deref(), Some("ALT+s"));
+        assert_eq!(xdg_trigger("Super+Digit3").as_deref(), Some("LOGO+3"));
+        assert_eq!(xdg_trigger("Ctrl+F12").as_deref(), Some("CTRL+F12"));
+        assert_eq!(xdg_trigger("Ctrl+ArrowUp"), None); // unknown: bind without a preference
+    }
 }

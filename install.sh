@@ -99,8 +99,8 @@ install_linux() {
   esac
   say "Done. Open Sky Shot from your app menu."
   if [ -n "${WAYLAND_DISPLAY:-}" ]; then
-    say "Wayland: apps can't grab global hotkeys there. Add a shortcut in your desktop's"
-    say "keyboard settings that runs:  skyshot --capture"
+    say "Wayland: on first start your desktop asks to confirm Sky Shot's shortcuts. If it"
+    say "doesn't, add one in your desktop's keyboard settings that runs:  skyshot --capture"
   fi
 }
 
