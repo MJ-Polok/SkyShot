@@ -55,9 +55,9 @@ Sky Shot updates itself on Windows, macOS, and AppImage via **Settings → Check
 
 ## Features
 
-- **Capture & Window Snap** — Press `Ctrl+PrtSc` to freeze all monitors cleanly (multi-monitor & mixed-DPI aware). Hover any window to snap to it on Windows/macOS, or drag any region.
+- **Capture & Window Snap** — Press the capture shortcut (`PrtSc` or `Ctrl+PrtSc` on Windows, `Option+S` on Mac) to freeze all monitors cleanly (multi-monitor & mixed-DPI aware). Hover any window to snap to it on Windows/macOS, or drag any region.
 - **Blur & Smart Redact** — Drag Blur (`B`), Pixelate (`P`), or Solid Black Box (`R`) over sensitive content; redactions are permanently burned into exported pixels. **Smart Redact** (`S`) uses on-device OCR to flag emails, phone numbers, card numbers, IP addresses, and API tokens for one-click review.
-- **Offline OCR & Live Text** — Press `Ctrl+Shift+PrtSc` for instant text grab or `T` in capture to read text locally (Windows OCR, Apple Vision, or `ocrs` on Linux). Select words directly on the image via **Live Text**, trigger one-click URL/email/phone chips, or optionally use **AI re-read** with your own Claude or Gemini API key for handwriting and blurry text.
+- **Offline OCR & Live Text** — Press the text shortcut (`Ctrl+PrtSc` or `Ctrl+Shift+PrtSc` on Windows, `Option+T` on Mac) for instant text grab or `T` in capture to read text locally (Windows OCR, Apple Vision, or `ocrs` on Linux). Select words directly on the image via **Live Text**, trigger one-click URL/email/phone chips, or optionally use **AI re-read** with your own Claude or Gemini API key for handwriting and blurry text.
 - **Annotations & Pressure-Sensitive Pen** — Freehand ink (`D`) powered by `perfect-freehand` with tablet pressure sensitivity and hold-to-snap lines/boxes/ellipses, plus arrows (`A`), boxes (`O`), multiply-blend highlighter (`H`), editable text notes (`W`), numbered steps (`N`), 12 preset colours + custom picker, and thickness/opacity controls.
 - **Pinning Shelf** — Toggle **Pinning** (`F` or tray menu) to dock every finished shot onto a compact screen-edge shelf, ready to drag directly into any app.
 - **Scrolling Capture** — Press `L` to auto-scroll and stitch long web pages, chats, and documents into one tall image while ignoring sticky footers and composers.
@@ -103,8 +103,8 @@ Sky Shot updates itself on Windows, macOS, and AppImage via **Settings → Check
 
 | Shortcut | Action |
 |---|---|
-| `Ctrl+PrtSc` | Capture an area |
-| `Ctrl+Shift+PrtSc` | Grab text only (instant OCR to clipboard) |
+| `PrtSc` (Windows, when Snipping Tool isn't using it; else `Ctrl+PrtSc`) · `Option+S` (Mac) · `Ctrl+PrtSc` (Linux) | Capture an area |
+| `Ctrl+PrtSc` (Windows; else `Ctrl+Shift+PrtSc`) · `Option+T` (Mac) · `Ctrl+Shift+PrtSc` (Linux) | Grab text only (instant OCR to clipboard) |
 
 ### In the capture screen
 

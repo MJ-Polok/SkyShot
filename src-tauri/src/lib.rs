@@ -244,6 +244,17 @@ async fn finish(app: AppHandle, request: Request<'_>) -> Result<Option<String>, 
 #[tauri::command]
 fn scroll_capture(app: AppHandle, window: WebviewWindow, x: u32, y: u32, w: u32, h: u32) -> Result<(), String> {
     let idx: usize = window.label().trim_start_matches("overlay-").parse().map_err(|_| "not an overlay")?;
+    #[cfg(target_os = "macos")]
+    if !os::mac::input_access() {
+        // The overlay is already fading out for the scroll, so say it where it will be seen.
+        output::notify(
+            &app,
+            "Scrolling capture needs Accessibility",
+            "Turn on Sky Shot in System Settings > Privacy & Security > Accessibility, then try again.",
+        );
+        capture::close(&app);
+        return Ok(());
+    }
     capture::close(&app);
     scroll::ACTIVE.store(true, std::sync::atomic::Ordering::SeqCst);
     std::thread::spawn(move || {
@@ -387,6 +398,10 @@ struct SettingsView {
     text_active: bool,
     /// Hotkeys go through the desktop's GlobalShortcuts portal (Settings explains that).
     wayland: bool,
+    /// Windows: a hotkey is PrtSc alone, but Snipping Tool also opens on PrtSc.
+    prtsc_conflict: bool,
+    /// Windows: offer "Use PrtSc alone" (capture isn't PrtSc alone yet).
+    prtsc_offer: bool,
     save_dir: String,
     save_dir_is_default: bool,
     autostart: bool,
@@ -402,6 +417,10 @@ fn settings_view(app: &AppHandle) -> SettingsView {
         capture_active: hotkeys::is_active(app, "capture", &s.hotkey_capture),
         text_active: hotkeys::is_active(app, "text", &s.hotkey_text),
         wayland: hotkeys::wayland(),
+        prtsc_conflict: cfg!(windows)
+            && (s.hotkey_capture == "PrintScreen" || s.hotkey_text == "PrintScreen")
+            && hotkeys::snipping_owns_prtsc(),
+        prtsc_offer: cfg!(windows) && s.hotkey_capture != "PrintScreen",
         save_dir: settings::save_dir(app, &s).display().to_string(),
         save_dir_is_default: s.save_dir.is_empty(),
         autostart: app.autolaunch().is_enabled().unwrap_or(false),
@@ -428,6 +447,30 @@ fn pause_hotkeys(app: AppHandle, paused: bool) {
 fn set_hotkey(app: AppHandle, action: String, accel: String) -> Result<SettingsView, String> {
     hotkeys::set(&app, &action, &accel)?;
     Ok(settings_view(&app))
+}
+
+/// Settings → "Use PrtSc alone": capture on PrtSc, text on Ctrl+PrtSc. If Windows' Snipping
+/// Tool also owns PrtSc, open its setting so the user can turn that off (we don't flip it).
+#[tauri::command]
+fn use_prtsc_alone(app: AppHandle) -> Result<SettingsView, String> {
+    let state = app.state::<AppState>();
+    let mut s = state.settings.lock().unwrap().clone();
+    let (capture, text) = settings::default_hotkeys(false, true);
+    s.hotkey_capture = capture.into();
+    s.hotkey_text = text.into();
+    settings::save(&app, &s)?;
+    *state.settings.lock().unwrap() = s;
+    hotkeys::register_all(&app);
+    if hotkeys::snipping_owns_prtsc() {
+        let _ = os::open("ms-settings:easeofaccess-keyboard");
+    }
+    Ok(settings_view(&app))
+}
+
+/// Settings → "Open Windows setting": where Snipping Tool's PrtSc is turned off.
+#[tauri::command]
+fn open_prtsc_setting() -> Result<(), String> {
+    os::open("ms-settings:easeofaccess-keyboard")
 }
 
 #[tauri::command]
@@ -679,6 +722,8 @@ pub fn run() {
             reset_save_dir,
             open_save_dir,
             open_logs,
+            use_prtsc_alone,
+            open_prtsc_setting,
             set_autostart,
         ])
         .build(tauri::generate_context!())

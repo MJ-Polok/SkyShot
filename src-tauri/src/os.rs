@@ -124,3 +124,40 @@ mod tests {
         assert_eq!(fixes, want);
     }
 }
+
+/// macOS privacy permissions. Unsigned builds lose both on every update (the grant is tied
+/// to the app's signature), and macOS fails quietly without them: a capture shows only the
+/// wallpaper and menu bar, and scrolling capture can't scroll. So check, ask, and say why.
+#[cfg(target_os = "macos")]
+pub mod mac {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGPreflightScreenCaptureAccess() -> bool;
+        fn CGRequestScreenCaptureAccess() -> bool;
+    }
+    #[link(name = "ApplicationServices", kind = "framework")]
+    unsafe extern "C" {
+        fn AXIsProcessTrusted() -> bool;
+    }
+
+    /// Screen Recording granted. If not, macOS is asked (it shows its prompt the first time)
+    /// and System Settings opens on the right page.
+    pub fn screen_access() -> bool {
+        if unsafe { CGPreflightScreenCaptureAccess() } {
+            return true;
+        }
+        unsafe { CGRequestScreenCaptureAccess() };
+        let _ = super::open("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture");
+        false
+    }
+
+    /// Accessibility granted (scrolling capture sends scroll-wheel input). If not, System
+    /// Settings opens on the right page.
+    pub fn input_access() -> bool {
+        if unsafe { AXIsProcessTrusted() } {
+            return true;
+        }
+        let _ = super::open("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility");
+        false
+    }
+}

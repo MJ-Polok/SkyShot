@@ -5,6 +5,9 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { matches, snippet } from "./search";
 
+// Macs use Cmd where Windows and Linux use Ctrl.
+const primary = (e: KeyboardEvent) => (navigator.userAgent.includes("Mac") ? e.metaKey : e.ctrlKey);
+
 type Entry = { id: string; created: number; width: number; height: number; text: string; starred: boolean };
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -172,11 +175,11 @@ window.addEventListener("keydown", (e) => {
     if (e.key === "Escape") view(null);
     else if (e.key === "ArrowLeft") step(-1);
     else if (e.key === "ArrowRight") step(1);
-    else if (e.ctrlKey && e.key.toLowerCase() === "c") copy(viewing);
+    else if (primary(e) && e.key.toLowerCase() === "c") copy(viewing);
     else return;
     return e.preventDefault();
   }
-  if ((e.ctrlKey && e.key.toLowerCase() === "f") || (e.key === "/" && document.activeElement !== q)) {
+  if ((primary(e) && e.key.toLowerCase() === "f") || (e.key === "/" && document.activeElement !== q)) {
     e.preventDefault();
     q.focus();
     q.select();

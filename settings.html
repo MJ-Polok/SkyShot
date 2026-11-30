@@ -74,6 +74,11 @@
           </div>
         </div>
         <p class="error" id="hotkey-error" hidden></p>
+        <p class="error" id="prtsc-conflict" hidden>
+          Windows' Snipping Tool also opens on PrtSc. Turn off "Use the Print screen key to open screen capture" there.
+          <button class="link" id="open-prtsc-setting">Open Windows setting</button>
+        </p>
+        <button class="link" id="use-prtsc" hidden>Use PrtSc alone</button>
         <button class="link" id="reset-hotkeys">Reset to defaults</button>
 
         <h2>In the capture screen</h2>
@@ -183,7 +188,7 @@
           <div class="row">
             <div class="row-text grow">
               <div class="label">Theme</div>
-              <div class="hint">System follows your Windows light or dark setting.</div>
+              <div class="hint">System follows your computer’s light or dark setting.</div>
             </div>
             <div class="seg" id="theme" role="group" aria-label="Theme">
               <button type="button" data-theme-choice="system" aria-pressed="true">System</button>
@@ -193,7 +198,7 @@
           </div>
           <label class="row">
             <span class="row-text grow">
-              <span class="label">Start with Windows</span>
+              <span class="label" id="autostart-label">Start when you sign in</span>
               <span class="hint">So your shortcuts work right after you sign in.</span>
             </span>
             <input type="checkbox" role="switch" class="switch" id="autostart" />

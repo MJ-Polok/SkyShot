@@ -11,6 +11,8 @@ type SettingsView = {
   captureActive: boolean;
   textActive: boolean;
   wayland: boolean;
+  prtscConflict: boolean;
+  prtscOffer: boolean;
   saveDir: string;
   saveDirIsDefault: boolean;
   autostart: boolean;
@@ -24,6 +26,7 @@ const errorEl = $("hotkey-error");
 const buttons = document.querySelectorAll<HTMLButtonElement>("button.hotkey");
 
 const MAC = navigator.userAgent.includes("Mac");
+const WINDOWS = navigator.userAgent.includes("Windows");
 const pretty = (accel: string) => prettyKeys(accel, MAC);
 
 /** "Ctrl + PrtSc" -> <kbd>Ctrl</kbd> + <kbd>PrtSc</kbd> */
@@ -47,6 +50,8 @@ function render(v: SettingsView) {
   });
   setStatus($("capture-status"), v.captureActive, v.wayland && "skyshot --capture");
   setStatus($("text-status"), v.textActive, v.wayland && "skyshot --text");
+  $("prtsc-conflict").hidden = !v.prtscConflict;
+  $("use-prtsc").hidden = !v.prtscOffer;
   $("save-dir").textContent = v.saveDir;
   $("save-dir").title = v.saveDir;
   $("reset-dir").hidden = v.saveDirIsDefault;
@@ -61,8 +66,8 @@ function render(v: SettingsView) {
   const name = v.aiProvider === "gemini" ? "Gemini" : "Claude";
   setStatus($("ai-key-status"), !!v.aiKeyHint);
   $("ai-key-status").textContent = v.aiKeyHint
-    ? `${name} key saved (${v.aiKeyHint}) in Windows Credential Manager`
-    : `No ${name} key. Text is read on your PC only.`;
+    ? `${name} key saved (${v.aiKeyHint}) in ${MAC ? "your Mac's Keychain" : WINDOWS ? "Windows Credential Manager" : "your system keyring"}`
+    : `No ${name} key. Text is read on this computer only.`;
   $("ai-remove").hidden = !v.aiKeyHint;
 }
 
@@ -267,6 +272,10 @@ navButtons.forEach((b) => b.addEventListener("click", () => showPage(b.dataset.p
 showPage("shortcuts");
 
 refresh();
+// Back from Windows' keyboard settings: the Snipping Tool warning may be gone now.
+window.addEventListener("focus", () => !recording && refresh());
+$("use-prtsc").addEventListener("click", async () => render(await invoke<SettingsView>("use_prtsc_alone")));
+$("open-prtsc-setting").addEventListener("click", () => invoke("open_prtsc_setting"));
 // Wayland binds hotkeys in the background (the desktop may ask first); show the result.
 listen("hotkeys:changed", refresh);
 

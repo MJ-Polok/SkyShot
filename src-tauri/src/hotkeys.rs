@@ -27,6 +27,36 @@ pub fn validate(accel: &str) -> Result<Shortcut, String> {
     Ok(sc)
 }
 
+/// Windows 11's "Use the Print screen key to open screen capture" (Settings > Accessibility >
+/// Keyboard). On by default there; with it on, PrtSc alone opens Snipping Tool even while we
+/// hold the key, so both appear. No value means the default: on (Windows 11), so we stay safe.
+#[cfg(windows)]
+pub fn snipping_owns_prtsc() -> bool {
+    use windows::{
+        core::w,
+        Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD},
+    };
+    let mut value: u32 = 0;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    let r = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!(r"Control Panel\Keyboard"),
+            w!("PrintScreenKeyForSnippingEnabled"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut value as *mut u32 as *mut _),
+            Some(&mut size),
+        )
+    };
+    if r.is_ok() { value != 0 } else { true }
+}
+
+#[cfg(not(windows))]
+pub fn snipping_owns_prtsc() -> bool {
+    false
+}
+
 /// Called by the global-shortcut plugin for every registered hotkey.
 pub fn on_shortcut(app: &AppHandle, shortcut: &Shortcut, event: ShortcutEvent) {
     if event.state != ShortcutState::Pressed {

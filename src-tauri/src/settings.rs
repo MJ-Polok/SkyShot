@@ -21,12 +21,27 @@ pub struct Settings {
     pub shelf_side: crate::shelf::Side,
 }
 
-/// Default hotkeys. Windows/Linux: PrtSc (not Shift+PrtSc: Lightshot owns it, so it fails to
-/// register while Lightshot runs). Macs have no PrtSc key, so there the defaults registered
-/// as "Active" but could never be pressed: Cmd+Shift+2 / 1 instead, next to macOS's own
-/// Cmd+Shift+3/4/5 and free system-wide.
-pub fn default_hotkeys(mac: bool) -> (&'static str, &'static str) {
-    if mac { ("Super+Shift+Digit2", "Super+Shift+Digit1") } else { ("Ctrl+PrintScreen", "Ctrl+Shift+PrintScreen") }
+/// Default hotkeys, as short as each system allows:
+/// - Windows: PrtSc alone (like Lightshot), when Windows 11's "Print screen opens Snipping Tool"
+///   is off; with it on, both would open, so Ctrl+PrtSc (Settings offers a one-click switch).
+/// - macOS: Macs have no PrtSc key (the old PrtSc defaults showed "Active" but could never be
+///   pressed) and no spare single key (F-keys need fn), so Option+S / Option+T. Cmd+letter
+///   would take an app shortcut everywhere; Option+S / T only type ß and †.
+/// - Linux: Ctrl+PrtSc; the desktop's own screenshot tool owns PrtSc there.
+pub fn default_hotkeys(mac: bool, prtsc_free: bool) -> (&'static str, &'static str) {
+    if mac {
+        ("Alt+KeyS", "Alt+KeyT")
+    } else if prtsc_free {
+        ("PrintScreen", "Ctrl+PrintScreen")
+    } else {
+        // Not Shift+PrtSc: Lightshot owns it, so it fails to register while Lightshot runs.
+        ("Ctrl+PrintScreen", "Ctrl+Shift+PrintScreen")
+    }
+}
+
+/// This system's defaults.
+pub fn system_hotkeys() -> (&'static str, &'static str) {
+    default_hotkeys(cfg!(target_os = "macos"), cfg!(windows) && !crate::hotkeys::snipping_owns_prtsc())
 }
 
 /// Saved hotkeys a Mac can't press (PrtSc, from before 1.1.1) go back to the Mac defaults.
@@ -35,7 +50,7 @@ pub fn fix_for_mac(s: &mut Settings, mac: bool) -> bool {
     if !mac {
         return false;
     }
-    let (capture, text) = default_hotkeys(true);
+    let (capture, text) = default_hotkeys(true, false);
     let mut changed = false;
     for (accel, default) in [(&mut s.hotkey_capture, capture), (&mut s.hotkey_text, text)] {
         if accel.contains("PrintScreen") {
@@ -48,7 +63,7 @@ pub fn fix_for_mac(s: &mut Settings, mac: bool) -> bool {
 
 impl Default for Settings {
     fn default() -> Self {
-        let (capture, text) = default_hotkeys(cfg!(target_os = "macos"));
+        let (capture, text) = system_hotkeys();
         Self {
             hotkey_capture: capture.into(),
             hotkey_text: text.into(),
@@ -113,13 +128,23 @@ mod tests {
         let mut s = Settings { hotkey_capture: "Ctrl+PrintScreen".into(), hotkey_text: "Ctrl+Shift+PrintScreen".into(), ..Settings::default() };
         assert!(!fix_for_mac(&mut s.clone(), false)); // Windows/Linux keep PrtSc
         assert!(fix_for_mac(&mut s, true));
-        assert_eq!((s.hotkey_capture.as_str(), s.hotkey_text.as_str()), default_hotkeys(true));
+        assert_eq!((s.hotkey_capture.as_str(), s.hotkey_text.as_str()), ("Alt+KeyS", "Alt+KeyT"));
         // A key the user picked on the Mac stays.
         s.hotkey_capture = "Alt+KeyS".into();
         assert!(!fix_for_mac(&mut s, true));
         assert_eq!(s.hotkey_capture, "Alt+KeyS");
-        for k in [default_hotkeys(true).0, default_hotkeys(true).1] {
-            assert!(crate::hotkeys::validate(k).is_ok(), "{k}");
+    }
+
+    #[test]
+    fn defaults_are_short_and_valid() {
+        assert_eq!(default_hotkeys(false, true), ("PrintScreen", "Ctrl+PrintScreen"));
+        assert_eq!(default_hotkeys(false, false), ("Ctrl+PrintScreen", "Ctrl+Shift+PrintScreen"));
+        for (mac, free) in [(true, false), (false, true), (false, false)] {
+            let (a, b) = default_hotkeys(mac, free);
+            assert_ne!(crate::hotkeys::parse(a).ok(), crate::hotkeys::parse(b).ok());
+            for k in [a, b] {
+                assert!(crate::hotkeys::validate(k).is_ok(), "{k}");
+            }
         }
     }
 }

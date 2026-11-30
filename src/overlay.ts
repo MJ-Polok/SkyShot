@@ -54,6 +54,10 @@ const smartbar = $("smartbar");
 const smartStatus = $("smart-status");
 const smartApply = $<HTMLButtonElement>("smart-apply");
 const noteInput = $<HTMLTextAreaElement>("note-input");
+// Macs use Cmd where Windows and Linux use Ctrl (copy, undo, save as).
+const MAC = navigator.userAgent.includes("Mac");
+const MOD = MAC ? "Cmd" : "Ctrl";
+const primary = (e: KeyboardEvent) => (MAC ? e.metaKey : e.ctrlKey);
 const loupe = $("loupe");
 const strip = $("swatches");
 const loupeCanvas = $<HTMLCanvasElement>("loupe-canvas");
@@ -396,7 +400,7 @@ function updateChrome() {
       : picking
       ? `Click to copy a colour${SEP}<kbd>Tab</kbd> ${fmt.toUpperCase()}${SEP}Pick text, then its background, for contrast${SEP}<kbd>Esc</kbd> done`
       : live
-      ? `Drag over the image to select text${SEP}<kbd>Ctrl+C</kbd> copy${SEP}<kbd>Esc</kbd> close`
+      ? `Drag over the image to select text${SEP}<kbd>${MOD}+C</kbd> copy${SEP}<kbd>Esc</kbd> close`
       : !sel
       ? `${mode === "text" ? "Drag over text to copy it" : "Drag to select an area"}${SEP}Click a window to grab it${SEP}<kbd>Z</kbd> ${loupeOn ? "hide zoom" : "zoom"}${SEP}<kbd>I</kbd> pick colours${SEP}<kbd>Esc</kbd> cancel`
       : editing
@@ -406,7 +410,7 @@ function updateChrome() {
       : notes[picked] && tool === "select"
       ? `Drag to move${SEP}<kbd>Del</kbd> delete${SEP}<kbd>C</kbd> colour${SEP}Double-click text to edit`
       : has && mode === "capture" && tool !== "select"
-        ? `${TOOL_HINTS[tool]}${SEP}<kbd>Ctrl+Z</kbd> undo${SEP}<kbd>V</kbd> done`
+        ? `${TOOL_HINTS[tool]}${SEP}<kbd>${MOD}+Z</kbd> undo${SEP}<kbd>V</kbd> done`
         : null,
   );
 
@@ -1530,10 +1534,10 @@ window.addEventListener("keydown", (e) => {
 
   const k = e.key.toLowerCase();
   const handled = (() => {
-    if (e.ctrlKey && k === "z") return undo(), true;
+    if (primary(e) && k === "z") return undo(), true;
     // With Live Text selected, Ctrl+C copies that text (see the copy listener), not the image.
-    if (e.ctrlKey && k === "c") return getSelection()?.isCollapsed === false ? false : (finish("copy"), true);
-    if (e.ctrlKey && k === "s") return finish("saveas"), true;
+    if (primary(e) && k === "c") return getSelection()?.isCollapsed === false ? false : (finish("copy"), true);
+    if (primary(e) && k === "s") return finish("saveas"), true;
     if (e.ctrlKey || e.altKey || e.metaKey) return false;
     if (k === "enter") return finish("save"), true;
     if ((k === "delete" || k === "backspace") && (notes[picked] || pickedRect())) return deletePicked(), true;
@@ -1580,6 +1584,7 @@ toolbar.addEventListener("pointerover", (e) => {
 });
 toolbar.addEventListener("pointerleave", hideTip);
 toolbar.querySelectorAll<HTMLElement>("[data-name]").forEach((b) => b.setAttribute("aria-label", b.dataset.name!));
+if (MAC) toolbar.querySelectorAll<HTMLElement>('[data-key^="Ctrl+"]').forEach((b) => (b.dataset.key = b.dataset.key!.replace("Ctrl+", "Cmd+")));
 
 // Keep toolbar clicks from starting a new selection underneath.
 toolbar.addEventListener("mousedown", (e) => {

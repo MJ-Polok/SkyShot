@@ -127,6 +127,15 @@ pub fn start(app: &AppHandle, mode: Mode) {
 }
 
 fn open(app: &AppHandle, mode: Mode) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    if !crate::os::mac::screen_access() {
+        crate::output::notify(
+            app,
+            "Sky Shot needs Screen Recording",
+            "Turn on Sky Shot in System Settings > Privacy & Security > Screen Recording, then quit and reopen Sky Shot.",
+        );
+        return Err("no Screen Recording permission".into());
+    }
     let state = app.state::<AppState>();
     let t0 = Instant::now();
     let shots = screens::capture_all(app)?;
