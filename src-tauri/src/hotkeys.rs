@@ -18,7 +18,11 @@ pub fn validate(accel: &str) -> Result<Shortcut, String> {
             | Code::F7 | Code::F8 | Code::F9 | Code::F10 | Code::F11 | Code::F12
     );
     if sc.mods.is_empty() && !standalone_ok {
-        return Err("Add a modifier key (Ctrl, Alt, Shift or Win).".into());
+        return Err(if cfg!(target_os = "macos") {
+            "Add a modifier key (Cmd, Control, Option or Shift).".into()
+        } else {
+            "Add a modifier key (Ctrl, Alt, Shift or Win).".into()
+        });
     }
     Ok(sc)
 }
@@ -145,6 +149,8 @@ pub fn pretty(accel: &str) -> String {
         .split('+')
         .map(|part| match part {
             "PrintScreen" => "PrtSc".to_string(),
+            "Super" | "Meta" if cfg!(target_os = "macos") => "Cmd".to_string(),
+            "Alt" if cfg!(target_os = "macos") => "Option".to_string(),
             "Super" | "Meta" => "Win".to_string(),
             p if p.starts_with("Key") && p.len() == 4 => p[3..].to_string(),
             p if p.starts_with("Digit") && p.len() == 6 => p[5..].to_string(),

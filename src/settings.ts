@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { getVersion } from "@tauri-apps/api/app";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { pretty as prettyKeys, step } from "./hotkey-record";
 
 type Action = "capture" | "text";
 type SettingsView = {
@@ -22,19 +23,8 @@ const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as 
 const errorEl = $("hotkey-error");
 const buttons = document.querySelectorAll<HTMLButtonElement>("button.hotkey");
 
-/** "Ctrl+PrintScreen" -> "Ctrl + PrtSc", "Alt+KeyS" -> "Alt + S" */
-function pretty(accel: string): string {
-  return accel
-    .split("+")
-    .map((p) =>
-      p === "PrintScreen" ? "PrtSc"
-      : p === "Super" ? "Win"
-      : /^Key[A-Z]$/.test(p) ? p.slice(3)
-      : /^Digit\d$/.test(p) ? p.slice(5)
-      : p.replace(/^Arrow/, ""),
-    )
-    .join(" + ");
-}
+const MAC = navigator.userAgent.includes("Mac");
+const pretty = (accel: string) => prettyKeys(accel, MAC);
 
 /** "Ctrl + PrtSc" -> <kbd>Ctrl</kbd> + <kbd>PrtSc</kbd> */
 function keycaps(el: HTMLElement, combo: string) {
@@ -101,17 +91,6 @@ async function refresh() {
 
 let recording: { action: Action; button: HTMLButtonElement } | null = null;
 
-const MODIFIER = /^(Control|Shift|Alt|Meta|OS)(Left|Right)?$/;
-
-function mods(e: KeyboardEvent) {
-  const m: string[] = [];
-  if (e.ctrlKey) m.push("Ctrl");
-  if (e.altKey) m.push("Alt");
-  if (e.shiftKey) m.push("Shift");
-  if (e.metaKey) m.push("Super");
-  return m;
-}
-
 async function startRecording(button: HTMLButtonElement) {
   if (recording) await stopRecording();
   showError("");
@@ -127,10 +106,9 @@ async function stopRecording() {
   await refresh();
 }
 
-async function commit(e: KeyboardEvent) {
+async function commit(accel: string) {
   if (!recording) return;
   const { action } = recording;
-  const accel = [...mods(e), e.code].join("+");
   try {
     render(await invoke<SettingsView>("set_hotkey", { action, accel }));
   } catch (err) {
@@ -145,13 +123,11 @@ window.addEventListener(
     if (!recording) return;
     e.preventDefault();
     e.stopPropagation();
-    if (e.key === "Escape" && mods(e).length === 0) return void stopRecording();
-    if (MODIFIER.test(e.code)) {
-      recording.button.textContent = `${mods(e).map((m) => pretty(m)).join(" + ")} + …`;
-      return;
-    }
     if (e.code === "PrintScreen") return; // Windows only delivers PrtSc on keyup
-    commit(e);
+    const s = step(e, MAC);
+    if (s.kind === "cancel") return void stopRecording();
+    if (s.kind === "wait") return void (recording.button.textContent = s.text);
+    commit(s.accel);
   },
   true,
 );
@@ -161,7 +137,8 @@ window.addEventListener(
   (e) => {
     if (recording && e.code === "PrintScreen") {
       e.preventDefault();
-      commit(e);
+      const s = step(e, MAC);
+      if (s.kind === "commit") commit(s.accel);
     }
   },
   true,
