@@ -136,6 +136,17 @@ mod tests {
     }
 
     #[test]
+    fn saved_hotkeys_survive_new_defaults() {
+        // Existing installs: settings.json is written on first run with both hotkeys, so the
+        // new (shorter) defaults only reach new installs.
+        let s: Settings = serde_json::from_str(r#"{"hotkeyCapture":"Ctrl+PrintScreen","hotkeyText":"Alt+KeyS"}"#).unwrap();
+        assert_eq!((s.hotkey_capture.as_str(), s.hotkey_text.as_str()), ("Ctrl+PrintScreen", "Alt+KeyS"));
+        // A file without them (hand-edited) gets this system's defaults.
+        let s: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!((s.hotkey_capture.as_str(), s.hotkey_text.as_str()), system_hotkeys());
+    }
+
+    #[test]
     fn defaults_are_short_and_valid() {
         assert_eq!(default_hotkeys(false, true), ("PrintScreen", "Ctrl+PrintScreen"));
         assert_eq!(default_hotkeys(false, false), ("Ctrl+PrintScreen", "Ctrl+Shift+PrintScreen"));
