@@ -19,6 +19,9 @@ pub struct Settings {
     pub pinning: bool,
     /// Which screen edge the shelf sits on; it follows where the user last dropped it.
     pub shelf_side: crate::shelf::Side,
+    /// Double-tap this key to capture (tap_key.rs): "RightCtrl", "RightAlt", "RightShift",
+    /// "RightCmd" (Mac), or "" = off. Off by default: on a Mac it needs Input Monitoring.
+    pub tap_key: String,
 }
 
 /// Default hotkeys, as short as each system allows:
@@ -72,6 +75,7 @@ impl Default for Settings {
             ai_provider: "claude".into(),
             pinning: false,
             shelf_side: crate::shelf::Side::Left,
+            tap_key: String::new(),
         }
     }
 }

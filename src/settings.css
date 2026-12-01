@@ -309,6 +309,235 @@ label.row:hover {
   cursor: default;
 }
 
+/* ---------------------------------------------------------------- update button
+   One button walks through the update (settings.ts setUpdate): spinner while checking, a
+   bobbing arrow when a version is ready, a bar that fills with the real download, a shimmer
+   while installing, a drawn tick at the end, a shake on errors. */
+
+.btn.upd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-width: 176px;
+  overflow: hidden;
+  isolation: isolate;
+  transition: background-color 150ms var(--md-sys-motion-easing-standard), box-shadow 200ms, min-width 300ms var(--md-sys-motion-easing-emphasized);
+}
+
+.upd-label {
+  position: relative;
+  font-variant-numeric: tabular-nums;
+}
+
+.upd-icon {
+  position: relative;
+  width: 0;
+  height: 18px;
+  flex: none;
+  margin-right: -8px; /* no icon: no gap */
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: width 250ms var(--md-sys-motion-easing-emphasized), margin 250ms var(--md-sys-motion-easing-emphasized);
+}
+
+.upd-icon > * {
+  opacity: 0;
+  transition: opacity 150ms;
+}
+
+.btn.upd:not([data-state="idle"]):not([data-state="error"]) .upd-icon {
+  width: 18px;
+  margin-right: 0;
+}
+
+/* Checking: a sweeping arc. */
+.upd-spin {
+  stroke-dasharray: 34 60;
+  transform-origin: 12px 12px;
+}
+
+[data-state="checking"] .upd-spin {
+  opacity: 1;
+  animation: upd-spin 0.9s linear infinite, upd-arc 1.4s var(--md-sys-motion-easing-standard) infinite alternate;
+}
+
+@keyframes upd-spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes upd-arc {
+  from { stroke-dasharray: 8 60; }
+  to { stroke-dasharray: 38 60; }
+}
+
+/* Available: the arrow drops in, then bobs; the button breathes a soft halo. */
+[data-state="available"] .upd-arrow,
+[data-state="downloading"] .upd-arrow {
+  opacity: 1;
+  animation: upd-drop 450ms var(--md-sys-motion-easing-emphasized-decelerate), upd-bob 1.6s 450ms ease-in-out infinite;
+}
+
+[data-state="downloading"] .upd-arrow {
+  animation-duration: 450ms, 0.8s;
+}
+
+@keyframes upd-drop {
+  from { transform: translateY(-10px); opacity: 0; }
+}
+
+@keyframes upd-bob {
+  50% { transform: translateY(2px); }
+}
+
+.btn.upd[data-state="available"] {
+  animation: upd-halo 2.4s ease-out infinite;
+}
+
+@keyframes upd-halo {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--md-sys-color-primary) 45%, transparent); }
+  70%, 100% { box-shadow: 0 0 0 10px color-mix(in srgb, var(--md-sys-color-primary) 0%, transparent); }
+}
+
+/* Downloading / installing: the button becomes a progress bar. */
+.btn.upd[data-state="downloading"],
+.btn.upd[data-state="installing"],
+.btn.upd[data-state="done"] {
+  min-width: 200px;
+  background: color-mix(in srgb, var(--md-sys-color-primary) 16%, var(--md-sys-color-surface-container-highest, var(--md-sys-color-secondary-container)));
+  color: var(--md-sys-color-on-surface);
+  cursor: progress;
+}
+
+.upd-fill {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  /* A tint, not solid primary, so the label stays readable on both parts in both themes;
+     the solid edge along the bottom carries the colour. */
+  background: color-mix(in srgb, var(--md-sys-color-primary) 30%, transparent);
+  border-bottom: 3px solid var(--md-sys-color-primary);
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform 300ms var(--md-sys-motion-easing-standard), opacity 200ms;
+  opacity: 0;
+}
+
+/* Moving light over the fill, so it reads as busy even between progress events. */
+.upd-fill::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(100deg, transparent 20%, color-mix(in srgb, white 35%, transparent) 50%, transparent 80%);
+  background-size: 200% 100%;
+  animation: upd-shine 1.3s linear infinite;
+}
+
+@keyframes upd-shine {
+  from { background-position: 150% 0; }
+  to { background-position: -50% 0; }
+}
+
+[data-state="downloading"] .upd-fill {
+  opacity: 1;
+  transform: scaleX(var(--p, 0));
+}
+
+/* No size from the server: a sliding segment instead of a fill. */
+.btn.upd.unsized[data-state="downloading"] .upd-fill {
+  transform: scaleX(0.35);
+  animation: upd-slide 1.2s var(--md-sys-motion-easing-standard) infinite;
+}
+
+@keyframes upd-slide {
+  from { translate: -100% 0; }
+  to { translate: 300% 0; }
+}
+
+[data-state="installing"] .upd-fill,
+[data-state="done"] .upd-fill {
+  opacity: 1;
+  transform: scaleX(1);
+}
+
+[data-state="done"] .upd-fill {
+  background: color-mix(in srgb, var(--md-sys-color-success) 26%, transparent);
+  border-color: var(--md-sys-color-success);
+}
+
+[data-state="done"] .upd-fill::after {
+  animation: none;
+}
+
+[data-state="installing"] .upd-spin {
+  opacity: 1;
+  animation: upd-spin 0.7s linear infinite;
+}
+
+/* Done / up to date: the tick draws itself and the button gives a small pop. */
+.upd-tick {
+  stroke-dasharray: 20;
+  stroke-dashoffset: 20;
+}
+
+[data-state="done"] .upd-tick,
+[data-state="latest"] .upd-tick {
+  opacity: 1;
+  animation: upd-draw 420ms 80ms var(--md-sys-motion-easing-emphasized-decelerate) forwards;
+}
+
+@keyframes upd-draw {
+  to { stroke-dashoffset: 0; }
+}
+
+.btn.upd[data-state="done"],
+.btn.upd[data-state="latest"] {
+  animation: upd-pop 380ms var(--md-sys-motion-easing-emphasized-decelerate);
+}
+
+.btn.upd[data-state="latest"] {
+  color: var(--md-sys-color-success);
+}
+
+@keyframes upd-pop {
+  40% { transform: scale(1.05); }
+}
+
+.btn.upd[data-state="error"] {
+  animation: upd-shake 400ms var(--md-sys-motion-easing-standard);
+}
+
+@keyframes upd-shake {
+  20%, 60% { transform: translateX(-4px); }
+  40%, 80% { transform: translateX(4px); }
+}
+
+.btn.upd:disabled {
+  /* Keep the state colours: the generic disabled grey would hide the progress. */
+  cursor: progress;
+}
+
+.btn.upd[data-state="checking"]:disabled {
+  background: var(--md-sys-color-secondary-container);
+  color: var(--md-sys-color-on-secondary-container);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .btn.upd,
+  .btn.upd *,
+  .btn.upd *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+  }
+  [data-state="checking"] .upd-spin,
+  [data-state="installing"] .upd-spin {
+    animation: none !important;
+  }
+}
+
 /* Text button */
 button.link {
   margin-top: 8px;

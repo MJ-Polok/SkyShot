@@ -53,6 +53,10 @@ If a decision changes, update this file in the same commit.
 - Leave Windows' own `PrtSc`, `Win+PrtSc`, `Alt+PrtSc` alone.
 - Settings must **warn when a combo is already taken**. Windows `RegisterHotKey` fails if another app owns it, so it can be detected.
 - Each OS gets its own defaults (above). `Cmd+Shift+3/4/5` are macOS's own.
+- **Double-tap to capture (owner, 2026-12-02; `tap_key.rs`).** A real single-key trigger: tap Right Ctrl / Right Alt (Option) / Right Shift / Right Cmd (Mac only; a Win tap opens Start) twice within 400 ms, each tap under 300 ms, no other key in between. Settings → Shortcuts, **off by default** (on a Mac it asks for Input Monitoring). Capture only; text grab keeps its hotkey.
+  - How: a thread reads key state every 15 ms (Windows `GetAsyncKeyState`, X11 `QueryKeymap`, macOS `CGEventSourceFlagsState` device bits) into a unit-tested `Detector`. Why not a keyboard hook: Windows drops slow hooks, Silent Voice's hook missed keys, and polling needs no event plumbing. Idle cost: nothing while off (250 ms sleep), one cheap call per 15 ms while on.
+  - macOS: modifier flags work without permission; "another key is down" needs Input Monitoring (`IOHIDRequestAccess`), so without it Right Option+letter twice could also fire. Settings says so.
+  - Wayland: not available (apps can't read keys); the menu is disabled with a note. Paused while the Settings recorder listens.
 
 ## 4. Feature: Blur / redact
 
@@ -248,6 +252,7 @@ Naming: the visible name is **Shutter** (2026-11-12). The bundle id, exe name an
 
 ## Updates (v0.2.0)
 - Auto-update from GitHub Releases: a quiet check 3 s after start, notification if newer; Settings → General has Check / Update (downloads, installs passively, restarts).
+- The Update button animates each step (2026-12-02, owner asked for it): spinner while checking (shown at least 0.7 s), bobbing arrow and halo when a version is ready, a bar filling with the real download (`update:progress` events from `install_update`), shimmer while installing, a drawn tick before the restart (0.9 s pause on macOS/Linux; Windows quits for the installer), a shake on errors. Reduced motion is respected. Browser mock: `dev/mock-settings.html`.
 - Updates are signed (minisign key); unsigned or tampered installers are refused. Why: an updater is a remote code path, signing is the trust anchor.
 - Done in Rust commands, not the JS plugin API, to keep the "everything goes through app commands" rule.
 

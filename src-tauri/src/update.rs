@@ -3,7 +3,7 @@
 // tauri.conf.json), so a tampered download is refused.
 
 use serde::Serialize;
-use tauri::AppHandle;
+use tauri::{AppHandle, Emitter};
 use tauri_plugin_updater::UpdaterExt;
 
 #[derive(Serialize)]
@@ -31,7 +31,15 @@ pub async fn check_update(app: AppHandle) -> Result<Option<Available>, String> {
     Ok(update.map(|u| Available { version: u.version, notes: u.body, manual: !self_updating() }))
 }
 
-/// Downloads and runs the new installer, then restarts into the new version.
+/// Download progress for the Settings button ("update:progress"), at most once per percent.
+#[derive(Clone, Serialize)]
+struct Progress {
+    done: u64,
+    total: Option<u64>,
+}
+
+/// Downloads and runs the new installer, then restarts into the new version. Settings gets
+/// "update:progress" while it downloads and "update:installing" once the installer starts.
 #[tauri::command]
 pub async fn install_update(app: AppHandle) -> Result<(), String> {
     if !self_updating() {
@@ -39,7 +47,27 @@ pub async fn install_update(app: AppHandle) -> Result<(), String> {
     }
     let update = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())?;
     let Some(update) = update else { return Err("Already up to date".into()) };
-    update.download_and_install(|_, _| {}, || {}).await.map_err(|e| e.to_string())?;
+    let (mut done, mut last_pct) = (0u64, u64::MAX);
+    let (a, b) = (app.clone(), app.clone());
+    update
+        .download_and_install(
+            move |chunk, total| {
+                done += chunk as u64;
+                let pct = total.map_or(done >> 20, |t| done * 100 / t.max(1)); // per MB if no size
+                if pct != last_pct {
+                    last_pct = pct;
+                    let _ = a.emit_to("settings", "update:progress", Progress { done, total });
+                }
+            },
+            move || {
+                let _ = b.emit_to("settings", "update:installing", ());
+            },
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    // (Windows quits for the installer before this.) Let the button show "Restarting".
+    let _ = app.emit_to("settings", "update:done", ());
+    let _ = tauri::async_runtime::spawn_blocking(|| std::thread::sleep(std::time::Duration::from_millis(900))).await;
     app.restart();
 }
 

@@ -72,6 +72,19 @@
             </div>
             <button class="hotkey" data-action="text" aria-label="Change the text grab shortcut"></button>
           </div>
+          <div class="row">
+            <div class="row-text grow">
+              <div class="label">Double-tap to capture</div>
+              <div class="hint" id="tap-hint">Tap one key twice, quickly. One key, nothing to hold.</div>
+            </div>
+            <select id="tap-key" aria-label="Double-tap key">
+              <option value="">Off</option>
+              <option value="RightCtrl">Right Ctrl</option>
+              <option value="RightAlt">Right Alt</option>
+              <option value="RightShift">Right Shift</option>
+              <option value="RightCmd" hidden>Right Cmd</option>
+            </select>
+          </div>
         </div>
         <p class="error" id="hotkey-error" hidden></p>
         <p class="error" id="prtsc-conflict" hidden>
@@ -215,7 +228,15 @@
               <div class="label">Updates</div>
               <div class="hint" id="update-status">Checked automatically when Sky Shot starts.</div>
             </div>
-            <button class="btn" id="update-btn">Check for updates</button>
+            <button class="btn upd" id="update-btn" data-state="idle">
+              <span class="upd-fill" aria-hidden="true"></span>
+              <svg class="upd-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <circle class="upd-spin" cx="12" cy="12" r="8" />
+                <path class="upd-arrow" d="M12 4.5v10M7.5 10.5l4.5 4.5 4.5-4.5M6 19.5h12" />
+                <path class="upd-tick" d="M5.5 12.5l4 4 9-9" />
+              </svg>
+              <span class="upd-label" aria-live="polite">Check for updates</span>
+            </button>
           </div>
           <div class="row">
             <div class="row-text grow">

@@ -19,6 +19,9 @@ type SettingsView = {
   historyDays: number;
   aiProvider: "claude" | "gemini";
   aiKeyHint: string;
+  tapKey: string;
+  tapSupported: boolean;
+  tapAllowed: boolean;
 };
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -52,6 +55,7 @@ function render(v: SettingsView) {
   setStatus($("text-status"), v.textActive, v.wayland && "skyshot --text");
   $("prtsc-conflict").hidden = !v.prtscConflict;
   $("use-prtsc").hidden = !v.prtscOffer;
+  renderTap(v);
   $("save-dir").textContent = v.saveDir;
   $("save-dir").title = v.saveDir;
   $("reset-dir").hidden = v.saveDirIsDefault;
@@ -80,6 +84,45 @@ function setStatus(el: HTMLElement, active: boolean, waylandCmd: string | false 
       ? `Not active — confirm it in your desktop's prompt, or add a shortcut in System Settings that runs: ${waylandCmd}`
       : "Not active — another app is using this shortcut";
 }
+
+// ---------------------------------------------------------------- double-tap
+
+const tapSelect = $<HTMLSelectElement>("tap-key");
+const TAP_NAMES: Record<string, string> = MAC
+  ? { RightCtrl: "Right Control", RightAlt: "Right Option", RightShift: "Right Shift", RightCmd: "Right Cmd" }
+  : { RightCtrl: "Right Ctrl", RightAlt: "Right Alt", RightShift: "Right Shift" };
+for (const o of tapSelect.options) {
+  if (o.value) o.textContent = TAP_NAMES[o.value] ?? o.textContent;
+  // A Win-key tap opens Start (Windows) or the launcher (Linux).
+  if (o.value === "RightCmd") o.hidden = !MAC;
+}
+
+function renderTap(v: SettingsView) {
+  tapSelect.value = v.tapKey;
+  tapSelect.disabled = !v.tapSupported;
+  const hint = $("tap-hint");
+  hint.className = "hint";
+  if (!v.tapSupported) {
+    hint.textContent = "Not available on Wayland: the desktop doesn't let apps watch keys.";
+  } else if (!v.tapKey) {
+    hint.textContent = "Tap one key twice, quickly. One key, nothing to hold.";
+  } else if (!v.tapAllowed) {
+    hint.className = "status bad";
+    hint.textContent = `Works now. Also turn on Sky Shot in System Settings > Privacy & Security > Input Monitoring, so ${TAP_NAMES[v.tapKey]} + a letter isn't taken for a tap.`;
+  } else {
+    hint.className = "status ok";
+    hint.textContent = `Active: tap ${TAP_NAMES[v.tapKey]} twice to capture`;
+  }
+}
+
+tapSelect.addEventListener("change", async () => {
+  try {
+    render(await invoke<SettingsView>("set_tap_key", { key: tapSelect.value }));
+  } catch (err) {
+    tapSelect.value = current.tapKey;
+    showError(String(err));
+  }
+});
 
 function showError(msg: string) {
   errorEl.textContent = msg;
@@ -285,31 +328,64 @@ getVersion().then((v) => ($("version").textContent = `Version ${v}`));
 $("open-logs").addEventListener("click", () => invoke("open_logs").catch((e) => (updateStatus.textContent = String(e))));
 
 const updateBtn = $<HTMLButtonElement>("update-btn");
+const updateLabel = updateBtn.querySelector<HTMLElement>(".upd-label")!;
 const updateStatus = $("update-status");
 let available: { version: string; manual: boolean } | null = null;
 
+// The button walks through states; CSS animates each (spinner, bobbing arrow, filling bar,
+// shimmer, drawn tick, shake). `--p` is the download fraction for the fill.
+type UpdState = "idle" | "checking" | "latest" | "available" | "downloading" | "installing" | "done" | "error";
+function setUpdate(state: UpdState, label: string, status?: string) {
+  updateBtn.dataset.state = state;
+  updateLabel.textContent = label;
+  if (status !== undefined) updateStatus.textContent = status;
+  updateBtn.disabled = state === "checking" || state === "downloading" || state === "installing" || state === "done";
+  updateBtn.classList.toggle("primary", state === "available");
+}
+
+const mb = (n: number) => (n / 1048576).toFixed(1);
+listen<{ done: number; total: number | null }>("update:progress", ({ payload: { done, total } }) => {
+  if (updateBtn.dataset.state !== "downloading") return;
+  const p = total ? Math.min(done / total, 1) : 0;
+  updateBtn.style.setProperty("--p", String(p));
+  updateBtn.classList.toggle("unsized", !total);
+  updateLabel.textContent = total ? `Downloading ${Math.round(p * 100)}%` : "Downloading…";
+  updateStatus.textContent = total ? `${mb(done)} of ${mb(total)} MB` : `${mb(done)} MB`;
+});
+listen("update:installing", () => setUpdate("installing", "Installing…", "Almost there. Sky Shot restarts on its own."));
+listen("update:done", () => setUpdate("done", "Restarting", "Updated. Opening the new version…"));
+
+/** At least `ms` long, so a fast answer doesn't flash the spinner. */
+const atLeast = <T,>(p: Promise<T>, ms: number) => Promise.all([p, new Promise((r) => setTimeout(r, ms))]).then(([v]) => v);
+let latestTimer = 0;
+
 updateBtn.addEventListener("click", async () => {
-  updateBtn.disabled = true;
+  clearTimeout(latestTimer);
   try {
     if (available) {
       // .deb/.rpm installs: Rust opens the download page instead of installing.
-      if (!available.manual) updateStatus.textContent = `Downloading ${available.version}… Sky Shot restarts when it's done.`;
+      if (available.manual) return void (await invoke("install_update"));
+      updateBtn.style.setProperty("--p", "0");
+      setUpdate("downloading", "Downloading…", `Getting version ${available.version}…`);
       await invoke("install_update");
-      return; // the app restarts (or the browser opened)
+      return; // the app restarts
     }
-    updateStatus.textContent = "Checking…";
-    const u = await invoke<{ version: string; manual: boolean } | null>("check_update");
+    setUpdate("checking", "Checking…", "Looking for a newer version…");
+    const u = await atLeast(invoke<{ version: string; manual: boolean } | null>("check_update"), 700);
     available = u;
-    updateStatus.textContent = u
-      ? u.manual
+    if (!u) {
+      setUpdate("latest", "Up to date", "You have the latest version.");
+      latestTimer = window.setTimeout(() => setUpdate("idle", "Check for updates"), 2600);
+      return;
+    }
+    setUpdate(
+      "available",
+      u.manual ? `Download ${u.version}` : `Update to ${u.version}`,
+      u.manual
         ? `Version ${u.version} is available. Install it with your package manager or from the download page.`
-        : `Version ${u.version} is available.`
-      : "You have the latest version.";
-    updateBtn.textContent = u ? (u.manual ? `Download ${u.version}` : `Update to ${u.version}`) : "Check for updates";
-    updateBtn.classList.toggle("primary", !!u);
+        : `Version ${u.version} is available.`,
+    );
   } catch (e) {
-    updateStatus.textContent = `Couldn't update: ${e}`;
-  } finally {
-    updateBtn.disabled = false;
+    setUpdate("error", available ? "Try again" : "Check for updates", `Couldn't update: ${e}`);
   }
 });

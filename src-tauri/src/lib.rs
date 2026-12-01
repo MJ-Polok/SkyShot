@@ -13,6 +13,7 @@ mod scroll;
 mod settings;
 mod shelf;
 mod state;
+mod tap_key;
 mod tray;
 mod update;
 
@@ -407,6 +408,11 @@ struct SettingsView {
     autostart: bool,
     history_days: u32,
     ai_provider: String,
+    /// Double-tap key ("" = off), whether this system can do it (not Wayland), and whether
+    /// macOS has granted Input Monitoring.
+    tap_key: String,
+    tap_supported: bool,
+    tap_allowed: bool,
     /// "…ab12" for the saved key, or empty. The key itself never goes to the page.
     ai_key_hint: String,
 }
@@ -427,6 +433,9 @@ fn settings_view(app: &AppHandle) -> SettingsView {
         history_days: s.history_days,
         ai_key_hint: ai::key(&s.ai_provider).map(|k| ai::hint(&k)).unwrap_or_default(),
         ai_provider: s.ai_provider,
+        tap_key: s.tap_key,
+        tap_supported: tap_key::supported(),
+        tap_allowed: tap_key::allowed(),
         hotkey_capture: s.hotkey_capture,
         hotkey_text: s.hotkey_text,
     }
@@ -446,6 +455,18 @@ fn pause_hotkeys(app: AppHandle, paused: bool) {
 #[tauri::command]
 fn set_hotkey(app: AppHandle, action: String, accel: String) -> Result<SettingsView, String> {
     hotkeys::set(&app, &action, &accel)?;
+    Ok(settings_view(&app))
+}
+
+/// Settings → "Double-tap to capture". On a Mac, macOS shows its Input Monitoring prompt.
+#[tauri::command]
+fn set_tap_key(app: AppHandle, key: String) -> Result<SettingsView, String> {
+    let state = app.state::<AppState>();
+    let mut s = state.settings.lock().unwrap().clone();
+    s.tap_key = key;
+    settings::save(&app, &s)?;
+    tap_key::set(&app, &s.tap_key);
+    *state.settings.lock().unwrap() = s;
     Ok(settings_view(&app))
 }
 
@@ -672,6 +693,7 @@ pub fn run() {
             shelf::cleanup_on_start(handle);
             tray::create(handle)?;
             hotkeys::register_all(handle);
+            tap_key::set(handle, &app.state::<AppState>().settings.lock().unwrap().tap_key.clone());
             capture::warm_up(handle);
             update::check_on_start(handle);
             // Retention also runs on start, so shots expire even without new captures.
@@ -717,6 +739,7 @@ pub fn run() {
             get_settings,
             pause_hotkeys,
             set_hotkey,
+            set_tap_key,
             reset_hotkeys,
             pick_save_dir,
             reset_save_dir,

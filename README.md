@@ -105,6 +105,7 @@ Sky Shot updates itself on Windows, macOS, and AppImage via **Settings → Check
 |---|---|
 | `PrtSc` (Windows, when Snipping Tool isn't using it; else `Ctrl+PrtSc`) · `Option+S` (Mac) · `Ctrl+PrtSc` (Linux) | Capture an area |
 | `Ctrl+PrtSc` (Windows; else `Ctrl+Shift+PrtSc`) · `Option+T` (Mac) · `Ctrl+Shift+PrtSc` (Linux) | Grab text only (instant OCR to clipboard) |
+| Double-tap `Right Ctrl`, `Right Alt`/`Option`, `Right Shift` or `Right Cmd` (Mac) — turn on in Settings → Shortcuts; not on Wayland | Capture an area, with one key |
 
 ### In the capture screen
 

@@ -1,0 +1,56 @@
+<!doctype html>
+<!-- Browser mock of Settings: fakes Tauri and loads the real settings.html markup + src/settings.ts.
+     Open http://localhost:1430/dev/mock-settings.html. window.__calls logs invoke() commands;
+     window.__emit(event, payload) fires a Rust event (e.g. "update:progress"). window.__update
+     sets what check_update returns; window.__install resolves install_update when called. -->
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Settings mock</title>
+    <script>
+      window.__calls = [];
+      window.__update = { version: "9.9.9", notes: null, manual: false };
+      const listeners = {};
+      let view = {
+        hotkeyCapture: "PrintScreen", hotkeyText: "Ctrl+PrintScreen", captureActive: true, textActive: true,
+        wayland: false, prtscConflict: false, prtscOffer: false, saveDir: "C:/Users/me/Pictures/Screenshots",
+        saveDirIsDefault: true, autostart: true, historyDays: 30, aiProvider: "claude", aiKeyHint: "",
+        tapKey: "", tapSupported: true, tapAllowed: true,
+      };
+      window.__view = (v) => Object.assign(view, v);
+      window.__emit = (event, payload) => (listeners[event] || []).forEach((id) => window[`_${id}`]({ event, payload, id: 0 }));
+      window.__TAURI_INTERNALS__ = {
+        transformCallback: (cb) => {
+          const id = Math.floor(Math.random() * 1e9);
+          window[`_${id}`] = cb;
+          return id;
+        },
+        metadata: { currentWindow: { label: "settings" }, currentWebview: { windowLabel: "settings", label: "settings" } },
+        invoke: async (cmd, args) => {
+          window.__calls.push([cmd, args]);
+          if (cmd === "plugin:event|listen") return void (listeners[args.event] ||= []).push(args.handler);
+          if (cmd === "plugin:app|version") return "1.1.1";
+          if (cmd === "get_settings") return view;
+          if (cmd === "set_tap_key") return Object.assign(view, { tapKey: args.key });
+          if (cmd === "check_update") {
+            await new Promise((r) => setTimeout(r, 300));
+            if (window.__update === "error") throw "network down";
+            return window.__update;
+          }
+          if (cmd === "install_update") return new Promise((r) => (window.__install = r));
+          if (cmd === "get_pinning") return false;
+          return null;
+        },
+      };
+    </script>
+    <script type="module">
+      const html = await (await fetch("/settings.html")).text();
+      const doc = new DOMParser().parseFromString(html, "text/html");
+      document.body.innerHTML = doc.body.innerHTML;
+      document.head.insertAdjacentHTML("beforeend", '<link rel="stylesheet" href="/src/settings.css" />');
+      await import("/src/settings.ts");
+      window.__ready = Promise.resolve();
+    </script>
+  </head>
+  <body></body>
+</html>
