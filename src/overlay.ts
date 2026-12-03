@@ -6,10 +6,11 @@
 
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
-import { COLORS, drawNote, FONT_PX, isTiny, moved, noteAt, noteBox, type Note, type NoteKind, type Point, type Rect } from "./annotate";
+import { COLORS, clearDarkCache, drawNote, FONT_PX, isTiny, markRect, moved, noteAt, noteBox, type Note, type NoteKind, type Point, type Rect } from "./annotate";
 import { findActions, findSensitive, type Action, type Word } from "./detect";
 import { recognize, resized, snapAngle, type Shape } from "./ink";
 import { contrast, format, FORMATS, grade, type Format, type RGB } from "./color";
+import { isPrimaryMod, primaryModLabel, rewriteTooltipKey } from "./platform";
 
 type Mode = "capture" | "text";
 type RedactTool = "blur" | "pixelate" | "box";
@@ -17,7 +18,7 @@ type Tool = "select" | RedactTool | NoteKind;
 const isRedact = (t: Tool): t is RedactTool => t === "blur" || t === "pixelate" || t === "box";
 const isNote = (t: Tool): t is NoteKind => t !== "select" && !isRedact(t);
 type Handle = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw";
-type OpenPayload = { mode: Mode; width: number; height: number };
+type OpenPayload = { mode: Mode; width: number; height: number; windows?: [number, number, number, number][] };
 type Op = { tool: RedactTool; rects: Rect[] };
 type Pick = { rect: Rect; on: boolean };
 /** Smart Redact in progress: every OCR word (click to add) and the suggested boxes. */
@@ -54,16 +55,16 @@ const smartbar = $("smartbar");
 const smartStatus = $("smart-status");
 const smartApply = $<HTMLButtonElement>("smart-apply");
 const noteInput = $<HTMLTextAreaElement>("note-input");
-// Macs use Cmd where Windows and Linux use Ctrl (copy, undo, save as).
-const MAC = navigator.userAgent.includes("Mac");
-const MOD = MAC ? "Cmd" : "Ctrl";
-const primary = (e: KeyboardEvent) => (MAC ? e.metaKey : e.ctrlKey);
 const loupe = $("loupe");
 const strip = $("swatches");
 const loupeCanvas = $<HTMLCanvasElement>("loupe-canvas");
 const lctx = loupeCanvas.getContext("2d")!;
 const tmp = document.createElement("canvas");
 const tctx = tmp.getContext("2d")!;
+const avg = document.createElement("canvas");
+avg.width = avg.height = 1;
+const actx = avg.getContext("2d")!;
+actx.imageSmoothingQuality = "high";
 /** Screenshot + redactions, without annotations, so notes can be redrawn on every mouse move. */
 const base = document.createElement("canvas");
 const bctx = base.getContext("2d")!;
@@ -78,6 +79,7 @@ let sel: Rect | null = null;
 let tool: Tool = "select";
 let ops: Op[] = [];
 let drag: Drag | null = null;
+let holdTimer = 0;
 let pendingOp: Rect | null = null;
 let smart: Smart | null = null;
 /** Live Text words, per OCR line, while the text panel is open. */
@@ -94,8 +96,10 @@ let penAlpha = 1;
 let penHover: Point | null = null;
 const penSizeInput = $<HTMLInputElement>("pen-size");
 const penAlphaInput = $<HTMLInputElement>("pen-alpha");
-/** Text note being typed: where, and which note it replaces (-1 = new). */
-let editing: { at: Point; idx: number } | null = null;
+/** Text note being typed: where, which note it replaces (-1 = new), and colour prior to editing. */
+let editing: { at: Point; idx: number; prevColor: string } | null = null;
+let textGen = 0;
+let copyTimer = 0;
 /** Undo snapshots. Covers redactions and every annotation change (add, move, edit, delete). */
 let history: { ops: Op[]; notes: Note[] }[] = [];
 /** Visible windows on this monitor, top-most first (from Rust, shortly after open). */
@@ -196,31 +200,34 @@ function applyRect(tool: RedactTool, { x, y, w, h }: Rect) {
   }
 
   // Blur: copy the area plus a margin, blur it, draw it back clipped to the rect.
-  const radius = Math.max(8, Math.min(48, Math.round(Math.min(w, h) / 3)));
+  const cx = Math.max(0, Math.floor(x));
+  const cy = Math.max(0, Math.floor(y));
+  const cw = Math.min(view.width, Math.ceil(x + w)) - cx;
+  const ch = Math.min(view.height, Math.ceil(y + h)) - cy;
+  if (cw <= 0 || ch <= 0) return;
+
+  const radius = Math.max(8, Math.min(48, Math.round(Math.min(cw, ch) / 3)));
   const m = radius * 2;
-  tmp.width = w + 2 * m;
-  tmp.height = h + 2 * m;
-  tctx.drawImage(view, x - m, y - m, tmp.width, tmp.height, 0, 0, tmp.width, tmp.height);
+  tmp.width = cw + 2 * m;
+  tmp.height = ch + 2 * m;
+  tctx.drawImage(view, cx - m, cy - m, tmp.width, tmp.height, 0, 0, tmp.width, tmp.height);
   // Near screen edges the margin is empty (transparent), which would let the original
   // pixels show through the blur. Underpaint with the area's average colour first.
-  const avg = document.createElement("canvas");
-  avg.width = avg.height = 1;
-  const actx = avg.getContext("2d")!;
-  actx.imageSmoothingQuality = "high";
-  actx.drawImage(view, x, y, w, h, 0, 0, 1, 1);
+  actx.drawImage(view, cx, cy, cw, ch, 0, 0, 1, 1);
   vctx.save();
   vctx.beginPath();
-  vctx.rect(x, y, w, h);
+  vctx.rect(cx, cy, cw, ch);
   vctx.clip();
-  vctx.drawImage(avg, x, y, w, h);
+  vctx.drawImage(avg, cx, cy, cw, ch);
   vctx.filter = `blur(${radius}px)`;
-  vctx.drawImage(tmp, x - m, y - m);
+  vctx.drawImage(tmp, cx - m, cy - m);
   vctx.restore();
 }
 
 /** Redactions changed: rebuild the base (original + redactions), then the notes on top. */
 function renderImage() {
   if (!original) return;
+  clearDarkCache();
   vctx.putImageData(original, 0, 0);
   ops.forEach(applyOp);
   bctx.drawImage(view, 0, 0);
@@ -267,6 +274,7 @@ const snapshot = () => history.push({ ops: [...ops], notes: structuredClone(note
 /** Burn a new redaction into the base, under the annotations (so arrows never get blurred). */
 function addRedaction(op: Op) {
   snapshot();
+  clearDarkCache();
   ops.push(op);
   vctx.drawImage(base, 0, 0);
   applyOp(op);
@@ -389,6 +397,14 @@ function renderUI() {
   }
 }
 
+const rectsOverlap = (a: Rect, b: Rect, pad = 4) =>
+  a.x < b.x + b.w + pad && b.x < a.x + a.w + pad && a.y < b.y + b.h + pad && b.y < a.y + a.h + pad;
+
+const domRect = (el: HTMLElement): Rect => {
+  const r = el.getBoundingClientRect();
+  return { x: r.left, y: r.top, w: r.width, h: r.height };
+};
+
 /** Position the DOM bits (hint, size label, toolbar) around the selection. */
 function updateChrome() {
   const s = scale();
@@ -400,7 +416,7 @@ function updateChrome() {
       : picking
       ? `Click to copy a colour${SEP}<kbd>Tab</kbd> ${fmt.toUpperCase()}${SEP}Pick text, then its background, for contrast${SEP}<kbd>Esc</kbd> done`
       : live
-      ? `Drag over the image to select text${SEP}<kbd>${MOD}+C</kbd> copy${SEP}<kbd>Esc</kbd> close`
+      ? `Drag over the image to select text${SEP}<kbd>${primaryModLabel()}+C</kbd> copy${SEP}<kbd>Esc</kbd> close`
       : !sel
       ? `${mode === "text" ? "Drag over text to copy it" : "Drag to select an area"}${SEP}Click a window to grab it${SEP}<kbd>Z</kbd> ${loupeOn ? "hide zoom" : "zoom"}${SEP}<kbd>I</kbd> pick colours${SEP}<kbd>Esc</kbd> cancel`
       : editing
@@ -410,17 +426,9 @@ function updateChrome() {
       : notes[picked] && tool === "select"
       ? `Drag to move${SEP}<kbd>Del</kbd> delete${SEP}<kbd>C</kbd> colour${SEP}Double-click text to edit`
       : has && mode === "capture" && tool !== "select"
-        ? `${TOOL_HINTS[tool]}${SEP}<kbd>${MOD}+Z</kbd> undo${SEP}<kbd>V</kbd> done`
+        ? `${TOOL_HINTS[tool]}${SEP}<kbd>${primaryModLabel()}+Z</kbd> undo${SEP}<kbd>V</kbd> done`
         : null,
   );
-
-  sizeLabel.hidden = !has;
-  if (has && sel) {
-    sizeLabel.textContent = `${sel.w} × ${sel.h}`;
-    const top = sel.y / s - 24;
-    sizeLabel.style.left = `${sel.x / s}px`;
-    sizeLabel.style.top = `${top < 4 ? sel.y / s + 4 : top}px`;
-  }
 
   toolbar.querySelector('[data-action="picker"]')?.setAttribute("aria-pressed", String(picking));
 
@@ -456,18 +464,87 @@ function updateChrome() {
     $("pen-size-val").textContent = String(penSize);
     $("pen-alpha-val").textContent = `${Math.round(penAlpha * 100)}%`;
     placeNear(toolbar, sel);
-    // Panels sit away from the selection when there's room, so they don't cover the image.
+    // Panels sit away from the selection when there's room and clamp inside viewport edges.
     const tb = toolbar.getBoundingClientRect();
-    const place = (el: HTMLElement, anchor: string, height: number) => {
-      const below = tb.top >= (sel!.y + sel!.h) / s ? tb.bottom + height < window.innerHeight : tb.top < height;
+    const placePop = (el: HTMLElement, anchor: string) => {
+      const bw = el.offsetWidth;
+      const bh = el.offsetHeight;
+      const spaceBelow = window.innerHeight - tb.bottom - 14;
+      const spaceAbove = tb.top - 14;
+      const preferBelow = tb.top >= (sel!.y + sel!.h) / s;
+      const below = preferBelow ? spaceBelow >= bh || spaceBelow > spaceAbove : spaceAbove < bh && spaceBelow > spaceAbove;
       el.classList.toggle("below", below);
-      el.style.left = `${toolbar.querySelector<HTMLElement>(anchor)!.getBoundingClientRect().left - tb.left}px`;
+      const anchorLeft = toolbar.querySelector<HTMLElement>(anchor)!.getBoundingClientRect().left;
+      const clampedX = Math.max(8, Math.min(window.innerWidth - bw - 8, anchorLeft));
+      el.style.left = `${clampedX - tb.left}px`;
     };
-    if (!opts.hidden) place(opts, '[data-tool="pen"]', 48);
-    if (colorOpen) place(colorPop, '[data-action="color"]', 96);
+    if (!opts.hidden) placePop(opts, '[data-tool="pen"]');
+    if (colorOpen) placePop(colorPop, '[data-action="color"]');
   }
+
   if (!panel.hidden && sel) placePanel();
-  renderSwatches(); // after the toolbar is placed: it moves out of the toolbar's way
+
+  sizeLabel.hidden = !has;
+  if (has && sel) {
+    sizeLabel.textContent = `${sel.w} × ${sel.h}`;
+    placeSizeLabel(sel);
+  }
+
+  renderSwatches(); // after all other chrome is placed so swatches stay clear of them
+}
+
+function placeSizeLabel(r: Rect) {
+  const s = scale();
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const sw = sizeLabel.offsetWidth;
+  const sh = sizeLabel.offsetHeight;
+  const sx = Math.max(8, Math.min(vw - sw - 8, r.x / s));
+  const sy = r.y / s;
+  const sb = (r.y + r.h) / s;
+
+  const obstacles: Rect[] = [];
+  if (!hint.hidden) obstacles.push(domRect(hint));
+  if (!toolbar.hidden) obstacles.push(domRect(toolbar));
+  if (!smartbar.hidden) obstacles.push(domRect(smartbar));
+  if (!panel.hidden) obstacles.push(domRect(panel));
+  const penOptsEl = toolbar.querySelector<HTMLElement>(".pen-opts");
+  if (!toolbar.hidden && penOptsEl && !penOptsEl.hidden) obstacles.push(domRect(penOptsEl));
+  if (!toolbar.hidden && !colorPop.hidden) obstacles.push(domRect(colorPop));
+
+  const candidates: { x: number; y: number }[] = [
+    { x: sx, y: sy - sh - 6 },
+    { x: sx, y: sy + 4 },
+  ];
+  if (!hint.hidden) {
+    const hr = domRect(hint);
+    candidates.push(
+      { x: sx, y: hr.y + hr.h + 6 },
+      { x: Math.max(8, hr.x - sw - 8), y: Math.max(4, sy + 4) },
+      { x: Math.min(vw - sw - 8, hr.x + hr.w + 8), y: Math.max(4, sy + 4) },
+    );
+  }
+  candidates.push({ x: sx, y: sb + 6 }, { x: sx, y: sb - sh - 6 });
+  if (!toolbar.hidden) {
+    const tb = domRect(toolbar);
+    candidates.push(
+      { x: Math.max(8, tb.x - sw - 8), y: Math.max(4, tb.y) },
+      { x: Math.min(vw - sw - 8, tb.x + tb.w + 8), y: Math.max(4, tb.y) },
+    );
+  }
+
+  const fits = (c: { x: number; y: number }) =>
+    c.x >= 4 &&
+    c.x + sw <= vw - 4 &&
+    c.y >= 4 &&
+    c.y + sh <= vh - 4 &&
+    !obstacles.some((o) => rectsOverlap({ x: c.x, y: c.y, w: sw, h: sh }, o, 4));
+  const chosen = candidates.find(fits) ?? {
+    x: sx,
+    y: Math.max(4, Math.min(vh - sh - 4, sy - sh - 6 < 4 ? sy + 4 : sy - sh - 6)),
+  };
+  sizeLabel.style.left = `${chosen.x}px`;
+  sizeLabel.style.top = `${chosen.y}px`;
 }
 
 const SEP = '<span class="sep">·</span>';
@@ -499,7 +576,7 @@ let tipHiddenAt = 0;
 
 function showTip(btn: HTMLElement) {
   $("tip-name").textContent = btn.dataset.name ?? "";
-  $("tip-key").textContent = btn.dataset.key ?? "";
+  $("tip-key").textContent = rewriteTooltipKey(btn.dataset.key ?? "");
   $("tip-desc").textContent = btn.dataset.desc ?? "";
   tip.hidden = false;
   const b = btn.getBoundingClientRect();
@@ -507,6 +584,7 @@ function showTip(btn: HTMLElement) {
   const left = Math.max(8, Math.min(window.innerWidth - tip.offsetWidth - 8, b.left + b.width / 2 - tip.offsetWidth / 2));
   let top = bar.top - tip.offsetHeight - 8;
   if (top < 8) top = bar.bottom + 8;
+  top = Math.max(8, Math.min(window.innerHeight - tip.offsetHeight - 8, top));
   tip.style.left = `${left}px`;
   tip.style.top = `${top}px`;
 }
@@ -517,7 +595,7 @@ function hideTip() {
   tip.hidden = true;
 }
 
-/** Below the selection, right-aligned; flips above, then inside, if out of room. */
+/** Below the selection, right-aligned; flips above (avoiding `#hint`), then inside, if out of room. */
 function placeNear(el: HTMLElement, r: Rect) {
   const s = scale();
   const vw = window.innerWidth;
@@ -525,11 +603,23 @@ function placeNear(el: HTMLElement, r: Rect) {
   const bw = el.offsetWidth;
   const bh = el.offsetHeight;
   const left = Math.max(8, Math.min(vw - bw - 8, (r.x + r.w) / s - bw));
-  let top = (r.y + r.h) / s + 8;
-  if (top + bh > vh - 8) top = r.y / s - bh - 8;
-  if (top < 8) top = (r.y + r.h) / s - bh - 8;
+  const hr = !hint.hidden ? domRect(hint) : null;
+  const clearOfHint = (top: number) => !hr || !rectsOverlap({ x: left, y: top, w: bw, h: bh }, hr, 6);
+  const belowSel = (r.y + r.h) / s + 8;
+  const aboveSel = r.y / s - bh - 8;
+  const insideBottom = Math.min(vh - bh - 8, (r.y + r.h) / s - bh - 8);
+  let top: number;
+  if (belowSel + bh <= vh - 8 && clearOfHint(belowSel)) {
+    top = belowSel;
+  } else if (aboveSel >= 8 && clearOfHint(aboveSel)) {
+    top = aboveSel;
+  } else if (insideBottom >= 8 && clearOfHint(insideBottom)) {
+    top = insideBottom;
+  } else {
+    top = Math.max(8, Math.min(vh - bh - 8, aboveSel >= 8 ? aboveSel : insideBottom));
+  }
   el.style.left = `${left}px`;
-  el.style.top = `${Math.max(8, top)}px`;
+  el.style.top = `${top}px`;
 }
 
 function placePanel() {
@@ -541,14 +631,17 @@ function placePanel() {
   const left = Math.max(8, Math.min(vw - pw - 8, tb.right - pw));
   let top = tb.bottom + 8;
   if (top + ph > vh - 8) top = tb.top - ph - 8;
+  top = Math.max(8, Math.min(vh - ph - 8, top));
   panel.style.left = `${left}px`;
-  panel.style.top = `${Math.max(8, top)}px`;
+  panel.style.top = `${top}px`;
 }
 
 // ---------------------------------------------------------------- open / close
 
 const webview = (window as unknown as { chrome?: { webview?: EventTarget & { releaseBuffer(b: ArrayBuffer): void } } })
   .chrome?.webview;
+
+const FRAME_TIMEOUT_MS = 5000;
 
 /** Windows: Rust posts the frame as WebView2 shared memory (zero-copy); copy it out and
  * release it. macOS/Linux: fetch the raw RGBA from the `frame` protocol (lib.rs). */
@@ -558,19 +651,29 @@ async function receiveFrame(): Promise<ArrayBuffer> {
     if (!r.ok) throw new Error(`no frame (${r.status})`);
     return r.arrayBuffer();
   }
-  const got = new Promise<ArrayBuffer>((resolve) =>
-    webview.addEventListener(
-      "sharedbufferreceived",
-      (e) => {
-        const shared = (e as Event & { getBuffer(): ArrayBuffer }).getBuffer();
-        const copy = shared.slice(0); // the shared one is read-only and must be released
-        webview.releaseBuffer(shared);
-        resolve(copy);
-      },
-      { once: true },
-    ),
-  );
-  await invoke("overlay_frame");
+  let onFrame!: (e: Event) => void;
+  let timer = 0;
+  const got = new Promise<ArrayBuffer>((resolve, reject) => {
+    onFrame = (e) => {
+      clearTimeout(timer);
+      const shared = (e as Event & { getBuffer(): ArrayBuffer }).getBuffer();
+      const copy = shared.slice(0); // the shared one is read-only and must be released
+      webview.releaseBuffer(shared);
+      resolve(copy);
+    };
+    webview.addEventListener("sharedbufferreceived", onFrame, { once: true });
+    timer = window.setTimeout(() => {
+      webview.removeEventListener("sharedbufferreceived", onFrame);
+      reject(new Error("timed out waiting for frame buffer"));
+    }, FRAME_TIMEOUT_MS);
+  });
+  try {
+    await invoke("overlay_frame");
+  } catch (e) {
+    clearTimeout(timer);
+    webview.removeEventListener("sharedbufferreceived", onFrame);
+    throw e;
+  }
   return got;
 }
 
@@ -583,9 +686,11 @@ async function open(p: OpenPayload) {
     H = p.height;
     view.width = ui.width = base.width = W;
     view.height = ui.height = base.height = H;
+    clearDarkCache();
     original = new ImageData(new Uint8ClampedArray(await receiveFrame()), W, H);
     vctx.putImageData(original, 0, 0);
     bctx.putImageData(original, 0, 0);
+    if (p.windows) windows = p.windows.map(([x, y, w, h]) => ({ x, y, w, h }));
     sel = null;
     ops = [];
     notes = [];
@@ -606,12 +711,18 @@ async function open(p: OpenPayload) {
   } catch (e) {
     console.error("[overlay] open failed", e);
     opened = false;
+    void invoke("overlay_close").catch(() => {});
   }
 }
 
 function reset() {
   document.body.classList.remove("leaving");
   document.body.classList.add("pre"); // next open starts with the dim invisible
+  clearTimeout(holdTimer);
+  holdTimer = 0;
+  clearTimeout(copyTimer);
+  copyTimer = 0;
+  clearDarkCache();
   opened = false;
   busy = false;
   original = null;
@@ -633,6 +744,7 @@ function reset() {
   loupeOn = false;
   picking = false;
   swatches = [];
+  strip.querySelector<HTMLElement>(".sw-toast")!.hidden = true;
   strip.hidden = true;
   setHint(null);
   hideTip();
@@ -667,12 +779,17 @@ async function leaveAndHide(fade = true) {
 const failed = (what: string) => (e: unknown) => {
   console.error(`[overlay] ${what} failed`, e);
   busy = false;
-  void invoke("overlay_close");
+  void invoke("overlay_close").catch(() => {});
 };
 
 const close = async () => {
+  if (busy) return;
+  busy = true;
   await leave();
-  return invoke("overlay_close");
+  await invoke("overlay_close").catch((e) => {
+    console.error("[overlay] close failed", e);
+    busy = false;
+  });
 };
 
 /** Selected area as raw RGBA, ready to send to Rust. */
@@ -709,12 +826,7 @@ async function scrollCapture() {
   if (!sel || busy) return;
   busy = true;
   await leave();
-  try {
-    await invoke("scroll_capture", { x: sel.x, y: sel.y, w: sel.w, h: sel.h });
-  } catch (e) {
-    console.error("[overlay] scroll capture failed", e);
-    busy = false;
-  }
+  await invoke("scroll_capture", { x: sel.x, y: sel.y, w: sel.w, h: sel.h }).catch(failed("scroll_capture"));
 }
 
 async function grabText() {
@@ -730,6 +842,7 @@ async function extractText() {
   if (!sel || busy) return;
   const r = sel;
   closeText();
+  const gen = ++textGen;
   tool = "select"; // Live Text needs the mouse; redaction tools would fight it
   panel.hidden = false;
   panel.classList.add("loading");
@@ -739,7 +852,7 @@ async function extractText() {
   const { bytes, headers } = cropSelection();
   try {
     const { text, lines } = await invoke<{ text: string; lines: Word[][] }>("ocr_image", bytes, { headers });
-    if (panel.hidden || sel !== r) return; // closed or reselected meanwhile
+    if (panel.hidden || sel !== r || gen !== textGen) return; // closed or reselected meanwhile
     textOut.value = text;
     const words = text.split(/\s+/).filter(Boolean).length;
     textStatus.textContent = text.trim() ? `${words} words found — fix anything, then copy` : "No text found in this area";
@@ -747,14 +860,19 @@ async function extractText() {
     showLive(lines, r);
     updateChrome();
   } catch (e) {
+    if (panel.hidden || sel !== r || gen !== textGen) return;
     textStatus.textContent = String(e);
   } finally {
+    if (panel.hidden || sel !== r || gen !== textGen) return;
     panel.classList.remove("loading");
   }
 }
 
 function closeText() {
+  textGen++;
   panel.hidden = true;
+  panel.classList.remove("loading");
+  $<HTMLButtonElement>("text-ai").disabled = false;
   textActions.replaceChildren();
   live = null;
   liveLayer.hidden = true;
@@ -766,6 +884,7 @@ function closeText() {
 async function aiReread() {
   if (!sel || busy) return;
   const r = sel;
+  const gen = ++textGen;
   const btn = $<HTMLButtonElement>("text-ai");
   btn.disabled = true;
   panel.classList.add("loading");
@@ -773,12 +892,16 @@ async function aiReread() {
   const { bytes, headers } = cropSelection(); // already redacted: hidden text is never sent
   try {
     const text = await invoke<string>("ai_reread", bytes, { headers });
-    if (panel.hidden || sel !== r) return;
+    if (panel.hidden || sel !== r || gen !== textGen) return;
     textOut.value = text;
+    renderActions(findActions(text));
     textStatus.textContent = text ? "Re-read by AI — check it, then copy" : "AI found no text in this area";
+    updateChrome();
   } catch (e) {
+    if (panel.hidden || sel !== r || gen !== textGen) return;
     textStatus.textContent = String(e);
   } finally {
+    if (panel.hidden || sel !== r || gen !== textGen) return;
     panel.classList.remove("loading");
     btn.disabled = false;
   }
@@ -931,15 +1054,30 @@ function newNote(kind: Exclude<NoteKind, "text" | "pen">, p: Point): Note {
   return { kind, color, r: { x: p.x, y: p.y, w: 0, h: 0 } };
 }
 
+function sizeNoteInput() {
+  noteInput.style.width = "0px";
+  noteInput.style.height = "0px";
+  const minW = Math.ceil(FONT_PX * 1.4);
+  const minH = Math.ceil(FONT_PX * 1.25);
+  const maxW = Math.max(minW, window.innerWidth - parseFloat(noteInput.style.left || "0") - 8);
+  const w = Math.min(maxW, Math.max(minW, noteInput.scrollWidth + 6));
+  noteInput.style.width = `${w}px`;
+  noteInput.style.height = `${Math.max(minH, noteInput.scrollHeight)}px`;
+}
+
+noteInput.addEventListener("input", sizeNoteInput);
+
 /** Text notes are typed into a real textarea at the click, then drawn into the image. */
 function openNoteInput(at: Point, idx = -1) {
   const s = scale();
+  const prevColor = color;
   const old = notes[idx];
   if (old) color = old.color;
-  editing = { at, idx };
+  editing = { at, idx, prevColor };
   noteInput.value = old?.kind === "text" ? old.text : "";
   Object.assign(noteInput.style, { left: `${at.x / s}px`, top: `${at.y / s}px`, color, fontSize: `${FONT_PX}px` });
   noteInput.hidden = false;
+  sizeNoteInput();
   noteInput.focus();
   drawNotes(); // hides the note being edited, so it isn't shown twice
   updateChrome();
@@ -947,7 +1085,7 @@ function openNoteInput(at: Point, idx = -1) {
 
 function commitNoteInput(keep = true) {
   if (!editing) return;
-  const { at, idx } = editing;
+  const { at, idx, prevColor } = editing;
   const text = noteInput.value.replace(/\s+$/, "");
   editing = null;
   noteInput.hidden = true;
@@ -959,6 +1097,8 @@ function commitNoteInput(keep = true) {
     else if (idx >= 0) notes[idx] = { kind: "text", color, at, text };
     else notes.push({ kind: "text", color, at, text });
     picked = -1;
+  } else if (!keep) {
+    color = prevColor;
   }
   drawNotes();
   updateChrome();
@@ -1038,6 +1178,24 @@ for (const el of [penSizeInput, penAlphaInput]) {
   });
 }
 
+function clearEdits() {
+  const hadOps = ops.length > 0;
+  const hadNotes = notes.length > 0;
+  ops = [];
+  notes = [];
+  history = [];
+  picked = -1;
+  pickedOp = null;
+  editing = null;
+  noteInput.hidden = true;
+  colorOpen = false;
+  pendingOp = null;
+  penHover = null;
+  closeText();
+  if (hadOps) renderImage();
+  else if (hadNotes) drawNotes();
+}
+
 function deletePicked() {
   if (pickedOp && pickedRect()) {
     snapshot();
@@ -1075,7 +1233,7 @@ function updateLoupe(p: Point | null) {
   loupe.hidden = !show;
   if (!show || !p || !original) return;
   const s = scale();
-  const size = Math.round(120 * s);
+  const size = Math.round(165 * s);
   if (loupeCanvas.width !== size) loupeCanvas.width = loupeCanvas.height = size;
   const half = (CELLS - 1) / 2;
   const cell = size / CELLS;
@@ -1111,14 +1269,25 @@ function updateLoupe(p: Point | null) {
 async function copyColor(c: RGB = pixel) {
   try {
     await invoke("copy_text", { text: format(c, fmt) });
-    $("loupe-hex").textContent = "Copied ✓";
-    setTimeout(() => lastPoint && updateLoupe(lastPoint), 800);
+    clearTimeout(copyTimer);
+    if (!loupe.hidden) $("loupe-hex").textContent = "Copied ✓";
+    const swToast = strip.querySelector<HTMLElement>(".sw-toast")!;
+    if (!strip.hidden) {
+      swToast.hidden = false;
+      positionSwatches();
+    }
+    copyTimer = window.setTimeout(() => {
+      swToast.hidden = true;
+      if (!strip.hidden) positionSwatches();
+      if (!loupe.hidden && lastPoint) updateLoupe(lastPoint);
+    }, 900);
   } catch (e) {
     console.error("[overlay] copy colour failed", e);
   }
 }
 
 function setPicking(on: boolean) {
+  if (on && (drag || busy)) return;
   picking = on;
   if (on) {
     closeText(); // the Live Text layer would catch the clicks
@@ -1129,13 +1298,23 @@ function setPicking(on: boolean) {
   renderUI();
 }
 
+function dismissSwatches() {
+  picking = false;
+  swatches = [];
+  clearTimeout(copyTimer);
+  strip.querySelector<HTMLElement>(".sw-toast")!.hidden = true;
+  updateLoupe(lastPoint);
+  updateChrome();
+  renderUI();
+}
+
 function pickAt(p: Point) {
   updateLoupe(p);
   const c = pixel;
   // A repeat click on the same colour doesn't fill the strip; it holds the last 8.
   if (swatches[swatches.length - 1]?.join() !== c.join()) swatches = [...swatches, c].slice(-8);
-  copyColor(c);
   renderSwatches();
+  copyColor(c);
 }
 
 function cycleFormat() {
@@ -1147,6 +1326,47 @@ function cycleFormat() {
   }
   updateLoupe(lastPoint);
   updateChrome();
+}
+
+function positionSwatches() {
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const sw = strip.offsetWidth;
+  const sh = strip.offsetHeight;
+  const cx = Math.max(8, Math.min(vw - sw - 8, Math.round((vw - sw) / 2)));
+  const obstacles: Rect[] = [];
+  for (const el of [hint, sizeLabel, toolbar, smartbar, panel]) {
+    if (!el.hidden) obstacles.push(domRect(el));
+  }
+  const penOptsEl = toolbar.querySelector<HTMLElement>(".pen-opts");
+  if (!toolbar.hidden && penOptsEl && !penOptsEl.hidden) obstacles.push(domRect(penOptsEl));
+  if (!toolbar.hidden && !colorPop.hidden) obstacles.push(domRect(colorPop));
+
+  const hr = !hint.hidden ? domRect(hint) : null;
+  const candidates: { x: number; y: number }[] = [
+    { x: cx, y: vh - sh - 24 },
+    { x: cx, y: hr ? hr.y + hr.h + 10 : 20 },
+    { x: cx, y: 20 },
+  ];
+  for (const ob of obstacles) {
+    candidates.push(
+      { x: cx, y: ob.y - sh - 8 },
+      { x: cx, y: ob.y + ob.h + 8 },
+      { x: ob.x - sw - 8, y: vh - sh - 24 },
+      { x: ob.x + ob.w + 8, y: vh - sh - 24 },
+    );
+  }
+  const fits = (c: { x: number; y: number }) =>
+    c.x >= 8 &&
+    c.x + sw <= vw - 8 &&
+    c.y >= 8 &&
+    c.y + sh <= vh - 8 &&
+    !obstacles.some((o) => rectsOverlap({ x: c.x, y: c.y, w: sw, h: sh }, o, 6));
+  const chosen = candidates.find(fits) ?? { x: cx, y: Math.max(8, vh - sh - 24) };
+  strip.style.bottom = "auto";
+  strip.style.transform = "none";
+  strip.style.left = `${chosen.x}px`;
+  strip.style.top = `${chosen.y}px`;
 }
 
 function renderSwatches() {
@@ -1168,16 +1388,12 @@ function renderSwatches() {
   const ratio = b ? contrast(a, b) : 0;
   out.textContent = b ? `Contrast ${ratio.toFixed(2)}:1 · ${grade(ratio)}` : swatches.length ? "Pick one more to compare" : "Click to pick";
   out.classList.toggle("fail", !!b && ratio < 3);
-  // Bottom centre, unless the toolbar sits there (selection near the bottom): then the top.
-  strip.classList.remove("top");
-  const sr = strip.getBoundingClientRect();
-  const tr = toolbar.getBoundingClientRect();
-  const overlaps = !toolbar.hidden && sr.left < tr.right && tr.left < sr.right && sr.top < tr.bottom && tr.top < sr.bottom;
-  strip.classList.toggle("top", overlaps);
+  positionSwatches();
 }
 strip.addEventListener("mousedown", (e) => e.stopPropagation());
 strip.addEventListener("click", (e) => {
   const t = e.target as HTMLElement;
+  if (t.closest(".sw-close")) return dismissSwatches();
   if (t.classList.contains("sw-fmt")) return cycleFormat();
   if (t.dataset.i) copyColor(swatches[Number(t.dataset.i)]);
 });
@@ -1187,6 +1403,7 @@ strip.addEventListener("click", (e) => {
 function setTool(t: Tool) {
   tool = t;
   picking = false;
+  colorOpen = false;
   picked = -1;
   pickedOp = null;
   if (t !== "select") closeText(); // the Live Text layer would catch the drag
@@ -1251,11 +1468,10 @@ ui.addEventListener("mousedown", (e) => {
     picked = -1;
     drag = { kind: "move", origin: p, start: { ...sel! } };
   } else {
-    picked = -1;
+    clearEdits();
     drag = { kind: "new", origin: p, snap: sel ? null : hoverWin };
     hoverWin = null;
     sel = { x: p.x, y: p.y, w: 0, h: 0 };
-    closeText();
   }
   updateChrome();
   renderUI();
@@ -1326,7 +1542,8 @@ window.addEventListener("mousemove", (e) => {
     const n = notes[notes.length - 1];
     const q = { x: Math.max(sel.x, Math.min(sel.x + sel.w, p.x)), y: Math.max(sel.y, Math.min(sel.y + sel.h, p.y)) };
     if (n.kind === "arrow") n.b = q;
-    else if (n.kind === "rect" || n.kind === "mark") n.r = rectFrom(drag.origin, q);
+    else if (n.kind === "rect") n.r = rectFrom(drag.origin, q);
+    else if (n.kind === "mark") n.r = markRect(drag.origin, q, sel, scale());
     drawNotes();
   } else if (drag.kind === "notemove") {
     notes[picked] = moved(drag.start, dx, dy);
@@ -1367,6 +1584,10 @@ window.addEventListener("mouseup", () => {
       return;
     }
   }
+  if (d.kind === "resize" && (!sel || sel.w < MIN_SIZE || sel.h < MIN_SIZE)) {
+    sel = null;
+    clearEdits();
+  }
   updateLoupe(lastPoint);
   if (d.kind === "op" && pendingOp && isRedact(tool)) {
     if (pendingOp.w >= MIN_SIZE && pendingOp.h >= MIN_SIZE) addRedaction({ tool, rects: [pendingOp] });
@@ -1392,7 +1613,6 @@ window.addEventListener("mouseup", () => {
 // frames (coalesced events), so a fast stroke stays a smooth curve instead of joined straight bits.
 
 const HOLD_MS = 500; // hold still this long to snap (Apple Markup / QuickShape feel)
-let holdTimer = 0;
 let redrawQueued = false;
 
 /** One redraw per frame, however many pointer samples arrive. */
@@ -1485,6 +1705,33 @@ function endStroke() {
 ui.addEventListener("pointerup", endStroke);
 ui.addEventListener("pointercancel", endStroke);
 
+window.addEventListener("blur", () => {
+  penHover = null;
+  if (!drag) return;
+  if (drag.kind === "pen") {
+    endStroke();
+    return;
+  }
+  const d = drag;
+  drag = null;
+  if (d.kind === "new" && (!sel || sel.w < MIN_SIZE || sel.h < MIN_SIZE)) {
+    sel = null;
+  } else if (d.kind === "resize" && (!sel || sel.w < MIN_SIZE || sel.h < MIN_SIZE)) {
+    sel = null;
+    clearEdits();
+  } else if (d.kind === "op") {
+    pendingOp = null;
+  } else if (d.kind === "note") {
+    notes.pop();
+    history.pop();
+    drawNotes();
+  } else if (d.kind === "opmove") {
+    renderImage();
+  }
+  updateChrome();
+  renderUI();
+});
+
 // Right-click cancels, like Lightshot.
 window.addEventListener("contextmenu", (e) => {
   e.preventDefault();
@@ -1510,12 +1757,15 @@ window.addEventListener("keydown", (e) => {
     return void e.preventDefault();
   }
   if (e.key === "Escape" && colorOpen) return void toggleColors(false);
-  if (e.key === "Escape" && picking) return void setPicking(false);
+  if (e.key === "Escape" && (picking || !strip.hidden)) {
+    dismissSwatches();
+    return void e.preventDefault();
+  }
   if (picking && e.key === "Tab") {
     cycleFormat();
     return void e.preventDefault();
   }
-  if (e.key.toLowerCase() === "i" && !e.ctrlKey && !e.altKey && !e.metaKey && mode === "capture") {
+  if (e.key.toLowerCase() === "i" && !e.ctrlKey && !e.altKey && !e.metaKey && mode === "capture" && !drag && !busy) {
     setPicking(!picking);
     return void e.preventDefault();
   }
@@ -1534,10 +1784,17 @@ window.addEventListener("keydown", (e) => {
 
   const k = e.key.toLowerCase();
   const handled = (() => {
-    if (primary(e) && k === "z") return undo(), true;
-    // With Live Text selected, Ctrl+C copies that text (see the copy listener), not the image.
-    if (primary(e) && k === "c") return getSelection()?.isCollapsed === false ? false : (finish("copy"), true);
-    if (primary(e) && k === "s") return finish("saveas"), true;
+    if (isPrimaryMod(e)) {
+      if (k === "z") {
+        if (drag?.kind === "pen") endStroke();
+        undo();
+        return true;
+      }
+      // With Live Text selected, Ctrl/Cmd+C copies that text (see the copy listener), not the image.
+      if (k === "c") return getSelection()?.isCollapsed === false ? false : (finish("copy"), true);
+      if (k === "s") return finish("saveas"), true;
+      return false;
+    }
     if (e.ctrlKey || e.altKey || e.metaKey) return false;
     if (k === "enter") return finish("save"), true;
     if ((k === "delete" || k === "backspace") && (notes[picked] || pickedRect())) return deletePicked(), true;
@@ -1584,7 +1841,6 @@ toolbar.addEventListener("pointerover", (e) => {
 });
 toolbar.addEventListener("pointerleave", hideTip);
 toolbar.querySelectorAll<HTMLElement>("[data-name]").forEach((b) => b.setAttribute("aria-label", b.dataset.name!));
-if (MAC) toolbar.querySelectorAll<HTMLElement>('[data-key^="Ctrl+"]').forEach((b) => (b.dataset.key = b.dataset.key!.replace("Ctrl+", "Cmd+")));
 
 // Keep toolbar clicks from starting a new selection underneath.
 toolbar.addEventListener("mousedown", (e) => {
@@ -1608,11 +1864,27 @@ $("text-ai").addEventListener("click", aiReread);
 // ---------------------------------------------------------------- wiring
 
 const win = getCurrentWebviewWindow();
-win.listen<OpenPayload>("overlay:open", (e) => open(e.payload));
-win.listen("overlay:reset", reset);
-win.listen<[number, number, number, number][]>("overlay:windows", (e) => {
-  windows = e.payload.map(([x, y, w, h]) => ({ x, y, w, h }));
+const listenersReady = Promise.all([
+  win.listen<OpenPayload>("overlay:open", (e) => open(e.payload)),
+  win.listen("overlay:reset", reset),
+  win.listen<[number, number, number, number][]>("overlay:windows", (e) => {
+    windows = e.payload.map(([x, y, w, h]) => ({ x, y, w, h }));
+  }),
+]);
+document.addEventListener("mouseleave", () => {
+  updateLoupe(null);
+  if (penHover) {
+    penHover = null;
+    renderUI();
+  }
 });
-document.addEventListener("mouseleave", () => updateLoupe(null));
-// In case the open event fired before this page finished loading.
-invoke<OpenPayload | null>("overlay_pending").then((p) => p && open(p));
+window.addEventListener("resize", () => {
+  if (!opened || !original || busy) return;
+  drawNotes();
+  updateChrome();
+  renderUI();
+});
+// In case the open event fired before this page finished loading (after listeners are registered).
+listenersReady
+  .then(() => invoke<OpenPayload | null>("overlay_pending"))
+  .then((p) => p && open(p));

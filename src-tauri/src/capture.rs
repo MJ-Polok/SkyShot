@@ -22,6 +22,8 @@ pub struct OpenPayload {
     pub mode: Mode,
     pub width: u32,
     pub height: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub windows: Option<Vec<[i32; 4]>>,
 }
 
 fn overlay_windows(app: &AppHandle) -> Vec<WebviewWindow> {
@@ -141,6 +143,7 @@ fn open(app: &AppHandle, mode: Mode) -> Result<(), String> {
     let shots = screens::capture_all(app)?;
     let capture_ms = t0.elapsed().as_millis();
     let bounds: Vec<Screen> = shots.iter().map(|(b, _)| *b).collect();
+    state.windows.lock().unwrap().clear();
 
     for (i, (b, img)) in shots.into_iter().enumerate() {
         let label = format!("{PREFIX}{i}");
@@ -154,7 +157,7 @@ fn open(app: &AppHandle, mode: Mode) -> Result<(), String> {
         app.emit_to(
             EventTarget::webview_window(&label),
             "overlay:open",
-            OpenPayload { mode, width, height },
+            OpenPayload { mode, width, height, windows: None },
         )
         .map_err(|e| e.to_string())?;
     }
@@ -200,13 +203,31 @@ fn place(win: &WebviewWindow, b: &Screen) {
 fn send_windows(app: &AppHandle, monitors: &[Screen]) {
     let t = Instant::now();
     let wins = screens::windows(); // z-order, top-most first
+    let state = app.state::<AppState>();
+    if state.session.lock().unwrap().is_none() {
+        return;
+    }
+    let mut all_rects = Vec::with_capacity(monitors.len());
     for (i, b) in monitors.iter().enumerate() {
         let k = b.scale;
         let rects: Vec<[i32; 4]> = clip_to_monitor(&wins, (b.x, b.y, b.w, b.h))
             .into_iter()
             .map(|r| r.map(|v| (v as f64 * k).round() as i32))
             .collect();
-        let _ = app.emit_to(EventTarget::webview_window(format!("{PREFIX}{i}")), "overlay:windows", rects);
+        all_rects.push((format!("{PREFIX}{i}"), rects));
+    }
+    {
+        let session = state.session.lock().unwrap();
+        if session.is_none() {
+            return;
+        }
+        let mut stored = state.windows.lock().unwrap();
+        for (label, rects) in &all_rects {
+            stored.insert(label.clone(), rects.clone());
+        }
+    }
+    for (label, rects) in all_rects {
+        let _ = app.emit_to(EventTarget::webview_window(label), "overlay:windows", rects);
     }
     crate::log!("[capture] {} window rects in {} ms", wins.len(), t.elapsed().as_millis());
 }
@@ -238,7 +259,8 @@ pub fn pending(app: &AppHandle, label: &str) -> Option<OpenPayload> {
     let mode = state.session.lock().unwrap().as_ref()?.mode;
     let frames = state.frames.lock().unwrap();
     let f = frames.get(label)?;
-    Some(OpenPayload { mode, width: f.width, height: f.height })
+    let windows = state.windows.lock().unwrap().get(label).cloned();
+    Some(OpenPayload { mode, width: f.width, height: f.height, windows })
 }
 
 pub fn take_frame(app: &AppHandle, label: &str) -> Option<Frame> {
@@ -317,6 +339,7 @@ pub fn close(app: &AppHandle) {
     let state = app.state::<AppState>();
     *state.session.lock().unwrap() = None;
     state.frames.lock().unwrap().clear();
+    state.windows.lock().unwrap().clear();
     for w in overlay_windows(app) {
         // Hide first: the reset shrinks the canvases, which flashed black while still visible.
         let _ = w.hide();
