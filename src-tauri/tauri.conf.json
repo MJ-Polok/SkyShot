@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Sky Shot",
-  "version": "1.1.1",
+  "version": "1.1.0",
   "identifier": "com.zaid-hossain.screenshot-app",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -13,7 +13,8 @@
     "macOSPrivateApi": true,
     "windows": [],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' shot: http://shot.localhost shelf: http://shelf.localhost data:; connect-src 'self' ipc: http://ipc.localhost frame: http://frame.localhost; font-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'none'",
+      "devCsp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' shot: http://shot.localhost shelf: http://shelf.localhost data:; connect-src 'self' ipc: http://ipc.localhost frame: http://frame.localhost ws://localhost:1431 http://localhost:1430; font-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'none'"
     }
   },
   "bundle": {
@@ -31,6 +32,9 @@
     "createUpdaterArtifacts": true,
     "category": "Utility",
     "windows": {
+      "digestAlgorithm": "sha256",
+      "timestampUrl": "http://timestamp.digicert.com",
+      "tsp": true,
       "nsis": { "installerHooks": "windows/hooks.nsh" }
     },
     "shortDescription": "Screenshot tool with blur, OCR and annotations"
