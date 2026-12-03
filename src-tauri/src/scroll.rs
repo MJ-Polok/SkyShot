@@ -315,6 +315,68 @@ pub fn run_with(
     RgbaImage::from_raw(width, height, out).ok_or_else(|| "stitch size mismatch".into())
 }
 
+/// Per-capture input session: keeps a single `Enigo` handle open on macOS/X11 instead of
+/// opening and tearing down a fresh X11 connection and keymap on every scroll step.
+pub struct Input {
+    #[cfg(not(windows))]
+    enigo: std::cell::RefCell<Option<enigo::Enigo>>,
+}
+
+impl Input {
+    pub fn new() -> Self {
+        #[cfg(not(windows))]
+        {
+            let enigo = match enigo::Enigo::new(&enigo::Settings::default()) {
+                Ok(e) => Some(e),
+                Err(e) => {
+                    crate::log!("[scroll] no input access: {e}");
+                    None
+                }
+            };
+            Self { enigo: std::cell::RefCell::new(enigo) }
+        }
+        #[cfg(windows)]
+        Self {}
+    }
+
+    pub fn wheel(&self, notches: i32) {
+        #[cfg(windows)]
+        wheel(notches);
+        #[cfg(not(windows))]
+        if let Some(e) = self.enigo.borrow_mut().as_mut() {
+            use enigo::Mouse;
+            let _ = e.scroll(notches, enigo::Axis::Vertical);
+        }
+    }
+
+    pub fn user_interrupted(&self, x: i32, y: i32) -> bool {
+        #[cfg(windows)]
+        {
+            user_interrupted(x, y)
+        }
+        #[cfg(not(windows))]
+        {
+            use enigo::Mouse;
+            if let Some(e) = self.enigo.borrow_mut().as_mut()
+                && let Ok((px, py)) = e.location()
+            {
+                return (px - x).abs() > 4 || (py - y).abs() > 4;
+            }
+            false
+        }
+    }
+
+    pub fn move_cursor(&self, x: i32, y: i32) {
+        #[cfg(windows)]
+        move_cursor(x, y);
+        #[cfg(not(windows))]
+        if let Some(e) = self.enigo.borrow_mut().as_mut() {
+            use enigo::Mouse;
+            let _ = e.move_mouse(x, y, enigo::Coordinate::Abs);
+        }
+    }
+}
+
 /// The user took over: moved the mouse away from where we parked it, or pressed Esc.
 #[cfg(windows)]
 pub fn user_interrupted(x: i32, y: i32) -> bool {
@@ -355,43 +417,6 @@ pub fn move_cursor(x: i32, y: i32) {
     unsafe {
         let _ = windows::Win32::UI::WindowsAndMessaging::SetCursorPos(x, y);
     }
-}
-
-// macOS / Linux X11 via enigo. macOS asks for the Accessibility permission the first time.
-// Wayland doesn't let apps send input, so these do nothing there and the capture just ends.
-#[cfg(not(windows))]
-fn with_enigo(f: impl FnOnce(&mut enigo::Enigo)) {
-    match enigo::Enigo::new(&enigo::Settings::default()) {
-        Ok(mut e) => f(&mut e),
-        Err(e) => crate::log!("[scroll] no input access: {e}"),
-    }
-}
-#[cfg(not(windows))]
-pub fn wheel(notches: i32) {
-    use enigo::Mouse;
-    with_enigo(|e| {
-        let _ = e.scroll(notches, enigo::Axis::Vertical);
-    });
-}
-/// Moved the mouse away from where we parked it. (No Esc check here: reading key state
-/// globally needs more permissions than it's worth.)
-#[cfg(not(windows))]
-pub fn user_interrupted(x: i32, y: i32) -> bool {
-    use enigo::Mouse;
-    let mut moved = false;
-    with_enigo(|e| {
-        if let Ok((px, py)) = e.location() {
-            moved = (px - x).abs() > 4 || (py - y).abs() > 4;
-        }
-    });
-    moved
-}
-#[cfg(not(windows))]
-pub fn move_cursor(x: i32, y: i32) {
-    use enigo::Mouse;
-    with_enigo(|e| {
-        let _ = e.move_mouse(x, y, enigo::Coordinate::Abs);
-    });
 }
 
 #[cfg(test)]
