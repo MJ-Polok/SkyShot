@@ -645,18 +645,19 @@ fn refresh_autostart(app: &AppHandle) {
         return;
     }
     #[cfg(target_os = "linux")]
-    let migrate_legacy = legacy_autostart_file(app).is_some_and(|p| p.exists()) && !al.is_enabled().unwrap_or(false);
+    let should_refresh = al.is_enabled().unwrap_or(false)
+        || legacy_autostart_file(app).is_some_and(|p| p.exists());
     #[cfg(not(target_os = "linux"))]
-    let migrate_legacy = false;
+    let should_refresh = al.is_enabled().unwrap_or(false);
 
-    if migrate_legacy || al.is_enabled().unwrap_or(false) {
+    if should_refresh {
         if let Err(e) = al.enable() {
             crate::log!("[autostart] refresh failed: {e}");
-            return;
-        }
-        #[cfg(target_os = "linux")]
-        if let Err(e) = fix_linux_autostart(app) {
-            crate::log!("[autostart] Linux desktop fixup failed: {e}");
+        } else {
+            #[cfg(target_os = "linux")]
+            if let Err(e) = fix_linux_autostart(app) {
+                crate::log!("[autostart] Linux desktop fixup failed: {e}");
+            }
         }
     }
 }

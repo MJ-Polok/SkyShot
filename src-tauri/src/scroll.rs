@@ -454,9 +454,10 @@ mod tests {
         let mon = xcap::Monitor::all().unwrap().remove(0);
         let grab = || Ok(image::imageops::crop_imm(&mon.capture_image().unwrap(), x, y, w, h).to_image());
         let t = std::time::Instant::now();
-        move_cursor((x + w / 2) as i32, (y + h / 2) as i32);
+        let input = Input::new();
+        input.move_cursor((x + w / 2) as i32, (y + h / 2) as i32);
         let go_on = |n| {
-            wheel(n);
+            input.wheel(n);
             std::thread::sleep(std::time::Duration::from_millis(60));
             true
         };
